@@ -1,0 +1,43 @@
+/// Throwaway app with three windows (A, B, C), for testing without touching anyone else's. Writes its state to a file.
+namespace bloodytab.guineapig
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } { provide { bloodytab.Mac } {
+        let path = std.os.args()[0].clone()
+        let pool = bloodytab.Mac.pool()
+        let app = bloodytab.Mac.shared_app(bloodytab.Mac.c_app())
+        let _ = bloodytab.Mac.set_activation_policy(app, 0)
+        bloodytab.Mac.finish_launching(app)
+        let vs: Vec<bloodytab.Ref> = []
+        for t in ["A", "B", "C"] {
+            let d = vs.len().to_f64()
+            let v = bloodytab.Mac.window_init(bloodytab.Mac.alloc(bloodytab.Mac.c_window()), bloodytab.Rect { x: 100.0 + d * 60.0, y: 200.0 + d * 40.0, w: 360.0, h: 260.0 }, 15, 2, false)
+            bloodytab.Mac.set_title(v, bloodytab.ns(t))
+            bloodytab.Mac.set_released_when_closed(v, false)
+            bloodytab.Mac.make_key_and_front(v, 0)
+            vs.push(v)
+        }
+        bloodytab.Mac.activate(app)
+        bloodytab.Mac.end_pool(pool)
+        // Two minutes at most, in case nobody closes it.
+        for _ in 0..2400 { beat(app, vs, path) }
+        0
+    } }
+}
+
+priv fn beat(app: bloodytab.Ref, vs: Vec<bloodytab.Ref>, path: str) needs { bloodytab.Mac, std.sys.Fs } {
+    let pool = bloodytab.Mac.pool()
+    defer bloodytab.Mac.end_pool(pool)
+    let until = bloodytab.Mac.date_after(bloodytab.Mac.c_date(), 0.05)
+    while bloodytab.Mac.next_event(app, std.u64.MAX, until, bloodytab.ns("kCFRunLoopDefaultMode"), true) is .Some(e) { bloodytab.Mac.send_event(app, e) }
+    let oculta = bloodytab.Mac.is_hidden(app)
+    let keyboard = "-"
+    let s = ""
+    for v in vs {
+        let t = bloodytab.text(bloodytab.Mac.title(v))
+        if bloodytab.Mac.is_key(v) { keyboard = t.clone() }
+        s.push(t)
+        s.push(if bloodytab.Mac.is_miniaturized(v) { "(min) " } else if bloodytab.Mac.is_visible(v) || oculta { " " } else { "(closed) " })
+    }
+    let _ = try std.sys.write_text(path, "active=${bloodytab.Mac.is_active(app)} hidden=$oculta keyboard=$keyboard $s")
+}

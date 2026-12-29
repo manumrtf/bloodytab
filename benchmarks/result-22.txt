@@ -1,0 +1,41 @@
+Mon Dec 28 19:14:06 CET 2026
+== AltTab with 22 windows
+AltTab: 15 openings (0 failures) | first 230  median 125  p95 616  worst 616 ms
+AltTab     cpu 1076.5 ms  energy 1523.64 mJ  wakeups 1751  in 23 s | memory 29.5 -> 57.6 MB (peak 57.9) | per opening: 71.8 ms cpu, 101.58 mJ
+per opening, outside the app: WindowServer 518.0 ms, replayd 70.0 ms of cpu
+  26 MB        0 B      1520 KB         24    Malloc Small
+  11 MB        0 B       208 KB         32    CoreAnimation
+  10 MB        0 B          0 B         27    CG Raster Data
+2191 KB        0 B          0 B        943    __DATA_DIRTY
+2095 KB      48 KB          0 B       1063    __DATA
+1248 KB        0 B          0 B         13    Malloc Metadata
+== BloodyTab with 22 windows
+bloodytab: 15 openings (0 failures) | first 106  median 71  p95 106  worst 106 ms
+bloodytab  cpu 668.8 ms  energy 608.81 mJ  wakeups 56  in 21 s | memory 10.6 -> 13.9 MB (peak 15.2) | per opening: 44.6 ms cpu, 40.59 mJ
+per opening, outside the app: WindowServer 384.0 ms, replayd 62.0 ms of cpu
+7312 KB        0 B       400 KB          8    Malloc Small
+1385 KB        0 B          0 B        590    __DATA_DIRTY
+ 801 KB        0 B          0 B        662    __DATA
+ 800 KB        0 B          0 B         11    Malloc Metadata
+ 736 KB        0 B          0 B         67    CG Raster Data
+ 545 KB        0 B          0 B          1    page table
+== BloodyTab with 22 windows
+bloodytab: 15 openings (0 failures) | first 96  median 73  p95 96  worst 96 ms
+bloodytab  cpu 647.9 ms  energy 587.93 mJ  wakeups 82  in 21 s | memory 10.6 -> 14.0 MB (peak 15.2) | per opening: 43.2 ms cpu, 39.20 mJ
+per opening, outside the app: WindowServer 366.0 ms, replayd 59.3 ms of cpu
+7312 KB        0 B       400 KB          8    Malloc Small
+1385 KB        0 B          0 B        590    __DATA_DIRTY
+ 801 KB        0 B          0 B        662    __DATA
+ 800 KB        0 B          0 B         11    Malloc Metadata
+ 736 KB        0 B          0 B         67    CG Raster Data
+ 561 KB        0 B          0 B          1    page table
+== AltTab with 22 windows
+AltTab: 15 openings (0 failures) | first 201  median 132  p95 201  worst 201 ms
+AltTab     cpu 1074.5 ms  energy 1382.09 mJ  wakeups 1735  in 22 s | memory 29.4 -> 55.2 MB (peak 56.2) | per opening: 71.6 ms cpu, 92.14 mJ
+per opening, outside the app: WindowServer 533.3 ms, replayd 67.3 ms of cpu
+  23 MB        0 B      3504 KB         25    Malloc Small
+  11 MB        0 B       208 KB         32    CoreAnimation
+  10 MB        0 B          0 B         27    CG Raster Data
+2191 KB        0 B          0 B        943    __DATA_DIRTY
+2095 KB      48 KB          0 B       1063    __DATA
+1264 KB        0 B          0 B         13    Malloc Metadata

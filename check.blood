@@ -1,0 +1,238 @@
+/// Tests against a real Mac without pressing any key: they go by window identifier and only act on the guinea pig app.
+///   check list               what is visible, classified
+///   check open PICTURE.png   opens the panel six times, says how long it takes and draws it
+///   check keys               the keyboard function, with events that are never posted, and that the tap opens
+///   check soak               opens the panel 150 times: memory must not grow
+///   check thumbnails         the selected one is captured first, and closing drops the rest
+///   check window FOLDER      draws the permissions window in its three states, without showing it
+///   check settings FOLDER    saves them, reads them back and draws the panel at each size, with thumbnails and with icons
+///   check act STATE PID      focus and actions on the guinea pig with that PID, which writes to STATE
+namespace bloodytab.check
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } { provide { bloodytab.Mac } {
+        let a = std.os.args()
+        let s = bloodytab.start(true)
+        s.discover()
+        spin(mut s, 2500.0)
+        if a[0] == "open" { open_panel(mut s, a[1]) }
+        else if a[0] == "soak" { soak(mut s) }
+        else if a[0] == "window" {
+            let pool = bloodytab.Mac.pool()
+            defer bloodytab.Mac.end_pool(pool)
+            let b = bloodytab.Welcome.create(s.observer)
+            b.render(false, false, false, false, s.prefs)
+            b.save_png("${a[1]}/v1.png")
+            b.render(true, false, true, true, s.prefs)
+            b.save_png("${a[1]}/v2.png")
+            b.render(true, true, true, true, s.prefs)
+            b.save_png("${a[1]}/v3.png")
+        }
+        else if a[0] == "settings" { return settings(mut s, a[1]) }
+        else if a[0] == "thumbnails" { return thumbnails(mut s) }
+        else if a[0] == "keys" {
+            let slots = bloodytab.Mac.calloc(4, 8)
+            let failures: u8 = 0
+            // key, down?, modifiers, swallowed?, in charge afterwards?
+            for (k, down, m, swallowed, active) in [(48u16, true, 0u64, false, 0u64), (48, true, 0x10_0000, true, 1), (0, true, 0x10_0000, true, 1), (53, true, 0x10_0000, true, 0), (13, true, 0x10_0000, false, 0)] {
+                let e = bloodytab.Mac.key_event_create(0, k, down)
+                bloodytab.Mac.event_set_flags(e, m)
+                let r = bloodytab.bt_key(0, if down { 10 } else { 11 }, e, slots)
+                let ok = r.is_none() == swallowed && bloodytab.read_slot(slots, 1) == active
+                if !ok { failures += 1 }
+                say("${if ok { "ok  " } else { "FAIL" }} key $k flags $m")
+                bloodytab.Mac.release(e)
+            }
+            spin(mut s, 300.0)
+            let .Some(g) = bloodytab.open_tap(false) else {
+                say("FAIL the tap does not open")
+                return 1
+            }
+            spin(mut s, 200.0)
+            say("${if g.valid() { "ok  " } else { "FAIL" }} tap open")
+            return failures
+        }
+        else if a[0] == "act" { return act(mut s, a[1], (std.num.parse_i64(a[2]) ?? 0).to_i32()) }
+        else { list_windows(mut s) }
+        0
+    } }
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+/// Lets the app run for a while.
+priv fn spin(mut s: bloodytab.State, t: f64) needs { bloodytab.Mac, std.sys.Stdio } {
+    let until = bloodytab.ms() + t
+    while bloodytab.ms() < until {
+        s.after(until - bloodytab.ms(), .Refresh(0))
+        bloodytab.tick(mut s)
+        s.timers.retain { p => p.1 != bloodytab.Timer.Refresh(0) }
+    }
+}
+
+priv fn list_windows(mut s: bloodytab.State) needs { bloodytab.Mac, std.sys.Stdio } {
+    let pool = bloodytab.Mac.pool()
+    defer bloodytab.Mac.end_pool(pool)
+    let t = bloodytab.ms()
+    let fs = s.m.scan()
+    say("scan: ${fs.len()} in ${((bloodytab.ms() - t) * 100.0).to_u64()} hundredths of a ms")
+    for f in fs {
+        if s.m.window(f.id) is .Some(i) { say("${if bloodytab.is_switchable(f) { "YES" } else { "no " }} ${f.id} category=${f.category} visible=${f.visible} listed=${f.listed} elsewhere=${f.elsewhere} ${f.w.to_u64()}x${f.h.to_u64()} «${s.m.windows[i].title}»") }
+    }
+}
+
+priv fn soak(mut s: bloodytab.State) needs { bloodytab.Mac, std.sys.Stdio } {
+    for i in 0..150 {
+        if i % 50 == 0 { say("$i so far") }
+        s.on_message(bloodytab.Message { kind: .Tab, b: (bloodytab.ms() * 1000.0).to_i64() - 60_000 })
+        spin(mut s, 40.0)
+        s.on_message(bloodytab.Message { kind: .Cancel })
+        spin(mut s, 10.0)
+    }
+    say("150 so far")
+    spin(mut s, 3000.0)
+}
+
+/// Through the same path as the window's controls. They are stored apart from the app's: this is a different program.
+priv fn settings(mut s: bloodytab.State, folder: str) -> u8 needs { bloodytab.Mac, std.sys.Stdio } {
+    let failures: u8 = 0
+    let wanted = bloodytab.Settings {}
+    for (which, value) in [(0i64, 1i64), (1, 1), (2, 2), (3, 0), (4, 0)] {
+        s.on_message(bloodytab.Message { kind: .SettingChanged, a: which, b: value })
+        wanted = wanted.updated(which, value)
+        failures += report(s.prefs == wanted && bloodytab.load_settings() == wanted, "setting $which: applied and remembered")
+    }
+    failures += report(!s.m.thumbnails && s.m.pending.is_empty(), "icons only: no thumbnails")
+    for (which, value) in [(0i64, 0i64), (3, 1), (4, 1)] { s.on_message(bloodytab.Message { kind: .SettingChanged, a: which, b: value }) }
+    for thumbnails in [0i64, 1] {
+        for t in [0i64, 1, 2] {
+            s.on_message(bloodytab.Message { kind: .SettingChanged, a: 1, b: thumbnails })
+            s.on_message(bloodytab.Message { kind: .SettingChanged, a: 2, b: t })
+            s.on_message(bloodytab.Message { kind: .Tab, b: (bloodytab.ms() * 1000.0).to_i64() })
+            spin(mut s, 150.0)
+            s.p.save_png("$folder/p$thumbnails$t.png")
+            s.on_message(bloodytab.Message { kind: .Cancel })
+        }
+    }
+    s.on_message(bloodytab.Message { kind: .SettingChanged, a: 1, b: 0 })
+    s.on_message(bloodytab.Message { kind: .SettingChanged, a: 2, b: 1 })
+    failures += report(bloodytab.load_settings() == bloodytab.Settings {}, "back to the defaults")
+    failures
+}
+
+priv fn report(ok: bool, what: str) -> u8 needs { std.sys.Stdio } {
+    say("${if ok { "ok  " } else { "FAIL" }} $what")
+    if ok { 0 } else { 1 }
+}
+
+priv fn thumbnails(mut s: bloodytab.State) -> u8 needs { bloodytab.Mac, std.sys.Stdio } {
+    say("screen recording permission: ${bloodytab.Mac.can_record_screen()}")
+    // Without the permission the captures come out empty, but the scheduling is the same.
+    s.m.can_capture = true
+    s.on_message(bloodytab.Message { kind: .Tab, b: (bloodytab.ms() * 1000.0).to_i64() })
+    // With no earlier captures, so that all of them have to be made.
+    for i in 0..s.m.windows.len() {
+        bloodytab.drop_ref(s.m.windows[i].thumbnail)
+        s.m.windows[i].thumbnail = .None
+    }
+    while !s.shown { bloodytab.tick(mut s) }
+    let failures: u8 = 0
+    let n = s.m.pending.len()
+    say("${s.items.len()} windows, $n pending")
+    failures += report(n > 2, "there is a queue")
+    failures += report(s.m.busy[0] == s.items[s.sel].id, "the selected one goes first")
+    let last = s.m.pending[n - 1]
+    for i in 0..s.items.len() { if s.items[i].id == last { s.on_message(bloodytab.Message { kind: .Hover, x: s.boxes[i].x + 5.0, y: s.boxes[i].y + 5.0 }) } }
+    failures += report(s.items[s.sel].id == last && s.m.pending[0] == last && s.m.pending.len() == n, "after moving, the newly selected one goes to the front")
+    s.on_message(bloodytab.Message { kind: .Cancel })
+    failures += report(s.m.pending.is_empty(), "closing drops $n")
+    spin(mut s, 1500.0)
+    let idle: u64 = 0
+    for o in s.m.busy { if o == 0 { idle += 1 } }
+    let capturing: u64 = 0
+    for v in s.m.windows { if v.capturing { capturing += 1 } }
+    failures += report(idle == 3 && capturing == 0, "the ones halfway through are finished")
+    // And opening again and waiting makes them all.
+    s.on_message(bloodytab.Message { kind: .Tab, b: (bloodytab.ms() * 1000.0).to_i64() })
+    spin(mut s, 2500.0)
+    failures += report(s.m.pending.is_empty(), "while open, all of them are made")
+    let made: u64 = 0
+    for f in s.items { if s.m.window(f.id) is .Some(i) { if s.m.windows[i].thumbnail.is_some() { made += 1 } } }
+    say("captured: $made of ${s.items.len()}")
+    s.on_message(bloodytab.Message { kind: .Cancel })
+    failures
+}
+
+priv fn open_panel(mut s: bloodytab.State, png: str) needs { bloodytab.Mac, std.sys.Stdio } {
+    for i in 0..6 {
+        s.on_message(bloodytab.Message { kind: .Tab, b: (bloodytab.ms() * 1000.0).to_i64() })
+        spin(mut s, 400.0)
+        if i == 5 { s.p.save_png(png) }
+        s.on_message(bloodytab.Message { kind: .Cancel })
+        spin(mut s, 200.0)
+    }
+}
+
+priv fn act(mut s: bloodytab.State, state: str, pid: i32) -> u8 needs { bloodytab.Mac, std.sys.Stdio, std.sys.Fs } {
+    let pool = bloodytab.Mac.pool()
+    defer bloodytab.Mac.end_pool(pool)
+    let ids: Vec<u32> = []
+    for t in ["A", "B", "C"] { for v in s.m.windows { if v.pid == pid && v.title == t { ids.push(v.id) } } }
+    if pid == 0 || ids.len() != 3 {
+        say("the guinea pig's three windows are not there")
+        return 2
+    }
+    let (a, b, c) = (ids[0], ids[1], ids[2])
+    let failures: u8 = 0
+    s.m.focus(a)
+    failures += expect(mut s, "focus on A", state, "active=true hidden=false keyboard=A", a)
+    s.m.focus(b)
+    failures += expect(mut s, "focus on B", state, "active=true hidden=false keyboard=B", b)
+    let _ = s.m.perform(c, 1)
+    failures += expect(mut s, "minimise C", state, "C(min)", 0)
+    s.m.query(pid)
+    spin(mut s, 300.0)
+    s.m.focus(c)
+    failures += expect(mut s, "restore C", state, "active=true hidden=false keyboard=C A B C ", c)
+    let _ = s.m.perform(a, 0)
+    failures += expect(mut s, "close A", state, "A(closed) B C ", 0)
+    let _ = s.m.perform(b, 2)
+    failures += expect(mut s, "hide", state, "active=false hidden=true", 0)
+    s.m.focus(b)
+    failures += expect(mut s, "show and focus on B", state, "active=true hidden=false keyboard=B", b)
+    // The same through the whole path: open, move on and release. B is in front and the previous one is C.
+    s.m.focus(c)
+    spin(mut s, 400.0)
+    s.m.focus(b)
+    spin(mut s, 400.0)
+    s.on_message(bloodytab.Message { kind: .Tab, b: (bloodytab.ms() * 1000.0).to_i64() })
+    if s.sel < s.items.len() && s.items[s.sel].pid == pid {
+        s.on_message(bloodytab.Message { kind: .Release })
+        failures += expect(mut s, "open and release: B -> C", state, "active=true hidden=false keyboard=C", c)
+    } else {
+        s.on_message(bloodytab.Message { kind: .Cancel })
+        say("FAIL open and release: selected ${s.sel}, front ${bloodytab.Mac.pid(bloodytab.Mac.frontmost_app(bloodytab.Mac.shared_workspace(bloodytab.Mac.c_workspace())) ?? bloodytab.Mac.shared_app(bloodytab.Mac.c_app()))}, guinea pig $pid (a $a b $b c $c)")
+        for f in s.m.scan() { if f.pid == pid { say("     window ${f.id} category=${f.category} visible=${f.visible} listed=${f.listed} elsewhere=${f.elsewhere}") } }
+        for i in 0..4 { say("     ${s.items[i].id} of ${s.items[i].pid} visible=${s.items[i].visible}") }
+        failures += 1
+    }
+    let _ = s.m.perform(b, 3)
+    spin(mut s, 900.0)
+    let gone = bloodytab.Mac.running_app(bloodytab.Mac.c_running_app(), pid).is_none()
+    say("${if gone { "ok  " } else { "FAIL" }} quit")
+    if !gone { failures += 1 }
+    failures
+}
+
+priv fn expect(mut s: bloodytab.State, what: str, state: str, expected: str, front: u32) -> u8 needs { bloodytab.Mac, std.sys.Stdio, std.sys.Fs } {
+    spin(mut s, 700.0)
+    let present = std.sys.Fs.read_text(state) ?? ""
+    let fs = s.m.scan()
+    let ok = present.contains(expected) && (front == 0 || (!fs.is_empty() && fs[0].id == front))
+    let stack = ""
+    for f in fs { if f.visible && stack.len() < 40 { stack.push("${f.id} ") } }
+    // If someone used the keyboard or the mouse in the meantime, a failure means nothing.
+    let touched = bloodytab.Mac.idle_seconds(1, 0xFFFF_FFFF) < 1.2
+    say("${if ok { "ok  " } else if touched { "??  " } else { "FAIL" }} $what: $present  [$stack]")
+    if ok || touched { 0 } else { 1 }
+}

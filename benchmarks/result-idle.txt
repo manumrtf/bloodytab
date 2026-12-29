@@ -1,0 +1,10 @@
+Mon Dec 28 19:24:04 CET 2026
+bloodytab  cpu 0.0 ms  energy 0.00 mJ  wakeups 0  in 18 s | memory 16.2 -> 16.2 MB (peak 17.4)
+AltTab     cpu 26.6 ms  energy 3.18 mJ  wakeups 14  in 18 s | memory 28.9 -> 28.7 MB (peak 47.8)
+keyboard or mouse last used 35 s ago
+bloodytab  cpu 2.3 ms  energy 0.12 mJ  wakeups 3  in 18 s | memory 16.2 -> 16.2 MB (peak 17.4)
+AltTab     cpu 22.9 ms  energy 2.87 mJ  wakeups 17  in 18 s | memory 28.7 -> 28.7 MB (peak 47.8)
+keyboard or mouse last used 53 s ago
+bloodytab  cpu 0.0 ms  energy 0.00 mJ  wakeups 0  in 18 s | memory 16.2 -> 16.2 MB (peak 17.4)
+AltTab     cpu 10.7 ms  energy 0.92 mJ  wakeups 3  in 18 s | memory 28.7 -> 28.7 MB (peak 47.8)
+keyboard or mouse last used 71 s ago

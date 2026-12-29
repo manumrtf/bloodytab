@@ -1,0 +1,218 @@
+/// The app's window: which permissions it needs, what for, and the button that leads to each one. It also holds the settings.
+namespace bloodytab
+
+const WELCOME_WIDTH: f64 = 460.0
+const WELCOME_HEIGHT: f64 = 548.0
+
+@derive(Copy)
+pub struct Card { body: Ref, button: Ref, granted: Ref }
+
+@derive(Copy)
+pub struct Welcome { pub window: Ref, pub content: Ref, tagline: Ref, ax: Card, screen: Card, login: Ref, permissions: Ref, settings: Ref, controls: [Ref; 5] }
+
+/// English, unless the Mac or this app is set to Spanish.
+priv fn tr(en: str, es: str) -> str needs { Mac } {
+    let l = Mac.preferred_languages(Mac.c_locale())
+    if Mac.count(l) > 0 && is_spanish(text(Mac.at(l, 0))) { es.clone() } else { en.clone() }
+}
+
+/// Top to bottom, in reading order.
+priv fn pos(x: f64, y: f64, w: f64, h: f64) -> Rect { from_top(WELCOME_HEIGHT, x, y, w, h) }
+
+priv fn tint(r: f64, g: f64, b: f64, a: f64) -> Ref needs { Mac } { Mac.color_from_cg(Mac.c_color(), Mac.autorelease(Mac.cg_color(r, g, b, a))) }
+priv fn bone(a: f64) -> Ref needs { Mac } { tint(1.0, 0.965, 0.93, a) }
+
+priv fn label(parent: Ref, s: str, size: f64, weight: f64, color: Ref, centered: bool, move m: Rect) -> Ref needs { Mac } {
+    let r = Mac.wrapping_label(Mac.c_text_field(), ns(s))
+    Mac.set_font(r, Mac.system_font(Mac.c_font(), size, weight))
+    Mac.set_text_color(r, color)
+    if centered { Mac.set_alignment(r, 1) }
+    Mac.set_frame(r, m)
+    Mac.add_subview(parent, r)
+    r
+}
+
+priv fn button(parent: Ref, s: str, a: Ref, what: std.ffi.CStr, red: bool, move m: Rect) -> Ref needs { Mac } {
+    let b = Mac.button(Mac.c_button(), ns(s), a, Mac.selector(what))
+    Mac.set_bordered(b, false)
+    Mac.set_wants_layer(b, true)
+    Mac.set_font(b, Mac.system_font(Mac.c_font(), 13.0, 0.3))
+    Mac.set_tint(b, bone(1.0))
+    let k = Mac.layer(b)
+    Mac.set_corner_radius(k, 8.0)
+    Mac.set_background(k, Mac.autorelease(if red { Mac.cg_color(0.83, 0.06, 0.14, 1.0) } else { Mac.cg_color(1.0, 1.0, 1.0, 0.1) }))
+    Mac.set_frame(b, m)
+    Mac.add_subview(parent, b)
+    b
+}
+
+/// A layer of blood hanging from the top edge, with the same drips as the icon.
+priv fn blood(parent: Ref) needs { Mac } {
+    let t = Mac.path_create()
+    let base = WELCOME_HEIGHT - 40.0
+    Mac.path_move(t, 0, 0.0, WELCOME_HEIGHT)
+    Mac.path_line(t, 0, 0.0, base)
+    // Centre, width and how far down each drip goes.
+    for (x, w, drop) in [(44.0f64, 24.0f64, 118.0f64), (92.0, 18.0, 76.0), (138.0, 28.0, 168.0), (190.0, 16.0, 62.0), (250.0, 20.0, 70.0), (318.0, 26.0, 134.0), (366.0, 18.0, 84.0), (414.0, 26.0, 196.0)] {
+        let (r, tip) = (w / 2.0, WELCOME_HEIGHT - drop)
+        let k = w * 0.45
+        Mac.path_line(t, 0, x - r - k, base)
+        Mac.path_curve(t, 0, x - r, base, x - r, base - k)
+        Mac.path_line(t, 0, x - r, tip + r)
+        Mac.path_arc(t, 0, x, tip + r, r, std.f64.PI, 0.0, false)
+        Mac.path_line(t, 0, x + r, base - k)
+        Mac.path_curve(t, 0, x + r, base, x + r + k, base)
+    }
+    Mac.path_line(t, 0, WELCOME_WIDTH, base)
+    Mac.path_line(t, 0, WELCOME_WIDTH, WELCOME_HEIGHT)
+    let f = Mac.autorelease(Mac.new(Mac.c_shape_layer()))
+    Mac.set_path(f, t)
+    Mac.release(t)
+    // The gradient runs bottom to top and only covers the area the drips take up.
+    let d = Mac.autorelease(Mac.new(Mac.c_gradient_layer()))
+    Mac.set_frame(d, pos(0.0, 0.0, WELCOME_WIDTH, WELCOME_HEIGHT))
+    let l = Mac.array_of(Mac.c_array(), Mac.autorelease(Mac.cg_color(0.3, 0.0, 0.03, 1.0)))
+    l = Mac.array_adding(l, Mac.autorelease(Mac.cg_color(0.45, 0.01, 0.06, 1.0)))
+    l = Mac.array_adding(l, Mac.autorelease(Mac.cg_color(0.98, 0.2, 0.25, 1.0)))
+    Mac.set_colors(d, l)
+    Mac.set_mask(d, f)
+    Mac.add_sublayer(Mac.layer(parent), d)
+}
+
+priv fn card(parent: Ref, y: f64, title: str, observer: Ref, what: std.ffi.CStr) -> Card needs { Mac } {
+    let k = Mac.autorelease(Mac.new(Mac.c_layer()))
+    Mac.set_frame(k, pos(24.0, y, WELCOME_WIDTH - 48.0, 88.0))
+    Mac.set_corner_radius(k, 14.0)
+    Mac.set_background(k, Mac.autorelease(Mac.cg_color(0.165, 0.12, 0.135, 1.0)))
+    Mac.add_sublayer(Mac.layer(parent), k)
+    let _ = label(parent, title, 14.0, 0.3, bone(1.0), false, pos(40.0, y + 17.0, 250.0, 18.0))
+    let body = label(parent, "", 12.0, 0.0, bone(0.68), false, pos(40.0, y + 38.0, 262.0, 34.0))
+    let b = button(parent, tr("Grant", "Conceder"), observer, what, true, pos(318.0, y + 28.0, 104.0, 32.0))
+    let granted = label(parent, tr("✓ Granted", "✓ Concedido"), 13.0, 0.3, tint(0.48, 0.85, 0.56, 1.0), true, pos(318.0, y + 35.0, 104.0, 18.0))
+    Card { body, button: b, granted }
+}
+
+/// A view the size of the window, to swap everything inside it at once.
+priv fn page(parent: Ref) -> Ref needs { Mac } {
+    let h = Mac.autorelease(Mac.new(Mac.c_view()))
+    Mac.set_frame(h, Rect { x: 0.0, y: 0.0, w: WELCOME_WIDTH, h: WELCOME_HEIGHT })
+    Mac.set_wants_layer(h, true)
+    Mac.add_subview(parent, h)
+    h
+}
+
+priv fn row(parent: Ref, n: i64, s: str) needs { Mac } { let _ = label(parent, s, 13.0, 0.0, bone(0.92), false, pos(40.0, 293.0 + n.to_f64() * 38.0, 250.0, 18.0)) }
+
+/// Several options, one of them selected.
+priv fn segments(parent: Ref, n: i64, s: str, options: Vec<str>, w: f64, observer: Ref) -> Ref needs { Mac } {
+    row(parent, n, s)
+    let l = Mac.array_of(Mac.c_array(), ns(options[0]))
+    for i in 1..options.len() { l = Mac.array_adding(l, ns(options[i])) }
+    let t = Mac.segmented(Mac.c_segmented(), l, 0, observer, Mac.selector(c"settingChanged:"))
+    Mac.set_tag(t, n)
+    Mac.set_segment_tint(t, tint(0.83, 0.06, 0.14, 1.0))
+    Mac.set_frame(t, pos(422.0 - w, 289.0 + n.to_f64() * 38.0, w, 26.0))
+    Mac.add_subview(parent, t)
+    t
+}
+
+priv fn toggle(parent: Ref, n: i64, s: str, observer: Ref) -> Ref needs { Mac } {
+    row(parent, n, s)
+    let t = Mac.autorelease(Mac.new(Mac.c_switch()))
+    Mac.set_target(t, observer)
+    Mac.set_action(t, Mac.selector(c"settingChanged:"))
+    Mac.set_tag(t, n)
+    Mac.set_frame(t, pos(373.0, 289.0 + n.to_f64() * 38.0, 44.0, 26.0))
+    Mac.add_subview(parent, t)
+    t
+}
+
+pub fn Welcome.create(observer: Ref) -> Welcome needs { Mac } {
+    let app = Mac.shared_app(Mac.c_app())
+    // With a title and a close button, and content that reaches the edge.
+    let v = Mac.window_init(Mac.alloc(Mac.c_window()), Rect { x: 0.0, y: 0.0, w: WELCOME_WIDTH, h: WELCOME_HEIGHT }, 1 | 2 | 0x8000, 2, false)
+    Mac.set_title(v, ns("BloodyTab"))
+    Mac.set_titlebar_transparent(v, true)
+    Mac.set_title_visibility(v, 1)
+    Mac.set_movable_by_background(v, true)
+    Mac.set_released_when_closed(v, false)
+    Mac.set_appearance(v, Mac.appearance(Mac.c_appearance(), ns("NSAppearanceNameDarkAqua")))
+    Mac.set_background(v, tint(0.095, 0.066, 0.075, 1.0))
+    let d = Mac.autorelease(Mac.new(Mac.c_view()))
+    Mac.set_frame(d, Rect { x: 0.0, y: 0.0, w: WELCOME_WIDTH, h: WELCOME_HEIGHT })
+    Mac.set_wants_layer(d, true)
+    Mac.set_background(Mac.layer(d), Mac.autorelease(Mac.cg_color(0.095, 0.066, 0.075, 1.0)))
+    blood(d)
+    // Both sheets sit below everything else, so they don't cover its buttons.
+    let (permissions, settings) = (page(d), page(d))
+    let i = Mac.image_view(Mac.c_image_view(), Mac.image_named(Mac.c_image(), ns("NSApplicationIcon")))
+    Mac.set_image_scaling(i, 3)
+    Mac.set_frame(i, pos(170.0, 84.0, 120.0, 120.0))
+    Mac.add_subview(d, i)
+    let _ = label(d, "BloodyTab", 26.0, 0.4, bone(1.0), true, pos(40.0, 208.0, 380.0, 34.0))
+    let tagline = label(d, "", 13.0, 0.0, bone(0.75), true, pos(40.0, 244.0, 380.0, 20.0))
+    let ax = card(permissions, 284.0, tr("Accessibility", "Accesibilidad"), observer, c"grantAccessibility:")
+    let screen = card(permissions, 382.0, tr("Screen Recording", "Grabación de pantalla"), observer, c"grantScreen:")
+    // Anyone who would rather not grant this permission can carry on without thumbnails.
+    Mac.set_frame(screen.button, pos(318.0, 395.0, 104.0, 32.0))
+    let icons_only = button(permissions, tr("Icons only", "Solo iconos"), observer, c"settingChanged:", false, pos(318.0, 433.0, 104.0, 26.0))
+    Mac.set_tag(icons_only, 5)
+    let k = Mac.autorelease(Mac.new(Mac.c_layer()))
+    Mac.set_frame(k, pos(24.0, 278.0, WELCOME_WIDTH - 48.0, 200.0))
+    Mac.set_corner_radius(k, 14.0)
+    Mac.set_background(k, Mac.autorelease(Mac.cg_color(0.165, 0.12, 0.135, 1.0)))
+    Mac.add_sublayer(Mac.layer(settings), k)
+    let controls = [
+        segments(settings, 0, tr("Shortcut", "Atajo"), ["⌘ Tab", "⌥ Tab"], 160.0, observer),
+        segments(settings, 1, tr("Show", "Mostrar"), [tr("Thumbnails", "Miniaturas"), tr("Icons only", "Solo iconos")], 210.0, observer),
+        segments(settings, 2, tr("Size", "Tamaño"), [tr("Small", "Pequeño"), tr("Medium", "Mediano"), tr("Large", "Grande")], 250.0, observer),
+        toggle(settings, 3, tr("Minimized and hidden windows", "Ventanas minimizadas y ocultas"), observer),
+        toggle(settings, 4, tr("Other spaces and full screen", "Otros escritorios y pantalla completa"), observer),
+    ]
+    let login = Mac.checkbox(Mac.c_button(), ns(tr("Open at login", "Abrir al iniciar sesión")), observer, Mac.selector(c"loginItem:"))
+    Mac.set_frame(login, pos(26.0, 497.0, 200.0, 22.0))
+    Mac.add_subview(d, login)
+    let _ = button(d, tr("Quit", "Salir"), app, c"terminate:", false, pos(250.0, 492.0, 84.0, 32.0))
+    let ready = button(d, tr("Done", "Listo"), v, c"performClose:", false, pos(342.0, 492.0, 94.0, 32.0))
+    Mac.set_key_equivalent(ready, ns("\r"))
+    Mac.set_content_view(v, d)
+    Mac.center(v)
+    Welcome { window: v, content: d, tagline, ax, screen, login, permissions, settings, controls }
+}
+
+/// `asked_…`: whether each button has already been pressed.
+pub fn Welcome.render(b: Welcome, ax: bool, screen: bool, asked_ax: bool, asked_screen: bool, a: Settings) needs { Mac } {
+    let ready = ax && (screen || !a.thumbnails)
+    Mac.set_hidden(b.permissions, ready)
+    Mac.set_hidden(b.settings, !ready)
+    let tagline = if ready { tr("All set: hold ${if a.alt { "⌥" } else { "⌘" }} and press Tab.", "Todo listo: mantén ${if a.alt { "⌥" } else { "⌘" }} y pulsa Tab.") } else if ax || screen { tr("Almost there. One permission to go.", "Ya casi está. Falta un permiso.") } else { tr("It needs two permissions to switch windows.", "Necesita dos permisos para cambiar de ventana.") }
+    Mac.set_text(b.tagline, ns(tagline))
+    let retry = tr("In the macOS prompt, open Settings and turn it on. No prompt? Press again.", "En el aviso de macOS, abre Ajustes y actívala. ¿No sale el aviso? Pulsa otra vez.")
+    b.ax.render(ax, if asked_ax && !ax { retry } else { tr("To detect the shortcut and bring the window you choose to the front.", "Para detectar el atajo y traer al frente la ventana que elijas.") })
+    b.screen.render(screen, if asked_screen && !screen { retry } else { tr("For the thumbnails. Nothing is recorded or leaves your Mac.", "Para las miniaturas. No se graba nada ni sale de tu Mac.") })
+    Mac.select_segment(b.controls[0], if a.alt { 1 } else { 0 })
+    Mac.select_segment(b.controls[1], if a.thumbnails { 0 } else { 1 })
+    Mac.select_segment(b.controls[2], a.size.to_i64())
+    Mac.set_state(b.controls[3], if a.minimized { 1 } else { 0 })
+    Mac.set_state(b.controls[4], if a.other_spaces { 1 } else { 0 })
+    Mac.set_state(b.login, if Mac.service_status(Mac.main_app_service(Mac.c_app_service())) == 1 { 1 } else { 0 })
+}
+
+priv fn Card.render(t: Card, granted: bool, body: str) needs { Mac } {
+    Mac.set_text(t.body, ns(body))
+    Mac.set_hidden(t.button, granted)
+    Mac.set_hidden(t.granted, !granted)
+}
+
+pub fn Welcome.show(b: Welcome) needs { Mac } {
+    Mac.activate(Mac.shared_app(Mac.c_app()))
+    Mac.make_key_and_front(b.window, 0)
+}
+
+/// Saves it to a PNG, to look at it without the screen recording permission.
+pub fn Welcome.save_png(b: Welcome, png: str) needs { Mac } {
+    let m = Mac.bounds(b.content)
+    let r = Mac.bitmap_for_view(b.content, Rect { x: 0.0, y: 0.0, w: m.w, h: m.h })
+    Mac.cache_display(b.content, m, r)
+    let _ = Mac.write_file(Mac.bitmap_data(r, 4, Mac.empty_dict(Mac.c_dictionary())), ns(png), true)
+}

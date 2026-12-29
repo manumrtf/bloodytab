@@ -1,0 +1,381 @@
+/// macOS as seen from Blood: declarations only, with no C or Objective-C in between.
+namespace bloodytab
+
+/// A system object. Its owners are not counted: whoever creates or retains it releases it.
+@derive(Copy, Eq)
+@repr(transparent) pub struct Ref { priv raw: u64 }
+@derive(Copy)
+@repr(C) pub struct Point { pub x: f64, pub y: f64 }
+@derive(Copy)
+@repr(C) pub struct Size { pub w: f64, pub h: f64 }
+@derive(Copy)
+@repr(C) pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub shareable extern service Mac {
+    // Memory and time.
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn now() -> f64 = "CACurrentMediaTime"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn end_pool(p: u64) = "objc_autoreleasePoolPop"
+    fn getpid() -> i32 = "getpid"
+    fn dlopen(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen"
+    fn dlsym(from: u64, what: std.ffi.CStr) -> u64 = "dlsym"
+    fn copy_from(mut a: u64, from: u64, n: u64) -> u64 = "memcpy"
+    fn copy_to(a: u64, mut from: u64, n: u64) -> u64 = "memcpy"
+    // Our own functions that the system calls.
+    @c_symbol("bt_key") fn key_callback() -> std.ffi.CFn<fn(u64, u32, Ref, u64) -> Option<Ref>>
+    @c_symbol("bt_key_thread") fn thread_callback() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("bt_work") fn work_callback() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bt_capture") fn capture_callback() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bt_app_activated") fn activated_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_app_terminated") fn terminated_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_space_changed") fn space_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_login_item") fn login_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_grant_accessibility") fn accessibility_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_grant_screen") fn screen_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_setting_changed") fn setting_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_reopen") fn reopen_callback() -> std.ffi.CFn<fn(u64, u64, Ref, bool) -> bool>
+    // Threads and queues. The data that travels is a number or the address of an `Request`.
+    fn thread_create(mut h: u64, attributes: u64, f: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> i32 = "pthread_create"
+    fn set_priority(category: u32, relative: i32) -> i32 = "pthread_set_qos_class_self_np"
+    fn queue_create(name: std.ffi.CStr, attributes: u64) -> Ref = "dispatch_queue_create"
+    fn queue_async(c: Ref, data: u64, f: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    // Our own classes.
+    fn class_create(parent: Ref, name: std.ffi.CStr, extra: u64) -> Option<Ref> = "objc_allocateClassPair"
+    fn class_add_method(c: Ref, s: u64, f: u64, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn class_register(c: Ref) = "objc_registerClassPair"
+    fn selector(s: std.ffi.CStr) -> u64 = "sel_registerName"
+    // CoreFoundation.
+    fn string_create(a: u64, s: [u8], encoding: u32, external: bool) -> Ref = "CFStringCreateWithBytes"
+    fn data_create(a: u64, s: [u8]) -> Ref = "CFDataCreate"
+    fn release(c: Ref) = "CFRelease"
+    fn retain(c: Ref) -> Ref = "CFRetain"
+    fn run_loop() -> Ref = "CFRunLoopGetCurrent"
+    fn run_loop_add(b: Ref, f: Ref, mode: Ref) = "CFRunLoopAddSource"
+    fn run_loop_run() = "CFRunLoopRun"
+    fn port_source(a: u64, p: Ref, order: i64) -> Ref = "CFMachPortCreateRunLoopSource"
+    // Keyboard.
+    fn tap_create(location: u32, area: u32, mode: u32, mask: u64, f: std.ffi.CFn<fn(u64, u32, Ref, u64) -> Option<Ref>>, data: u64) -> Option<Ref> = "CGEventTapCreate"
+    fn tap_enable(g: Ref, on: bool) = "CGEventTapEnable"
+    fn event_flags(e: Ref) -> u64 = "CGEventGetFlags"
+    fn event_field(e: Ref, c: u32) -> i64 = "CGEventGetIntegerValueField"
+    // The next two are only for tests: the event is created and never posted.
+    fn key_event_create(from: u64, key: u16, down: bool) -> Ref = "CGEventCreateKeyboardEvent"
+    fn event_set_flags(e: Ref, m: u64) = "CGEventSetFlags"
+    fn idle_seconds(state: i32, what: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
+    fn tap_enabled(g: Ref) -> bool = "CGEventTapIsEnabled"
+    fn current_flags(state: i32) -> u64 = "CGEventSourceFlagsState"
+    // Windows.
+    fn window_info(what: u32, from: u32) -> Option<Ref> = "CGWindowListCopyWindowInfo"
+    /// Identifiers only, which come as bare numbers: they are read with `array_raw`.
+    fn window_numbers(what: u32, from: u32) -> Option<Ref> = "CGWindowListCreate"
+    fn array_raw(l: Ref, i: i64) -> u64 = "CFArrayGetValueAtIndex"
+    fn rect_from_dict(d: Ref, mut m: Rect) -> bool = "CGRectMakeWithDictionaryRepresentation"
+    fn can_record_screen() -> bool = "CGPreflightScreenCaptureAccess"
+    fn request_screen_access() -> bool = "CGRequestScreenCaptureAccess"
+    fn process_for_pid(pid: i32, mut psn: u64) -> i32 = "GetProcessForPID"
+    // Accessibility.
+    fn ax_trusted() -> bool = "AXIsProcessTrusted"
+    fn ax_request(d: Ref) -> bool = "AXIsProcessTrustedWithOptions"
+    fn ax_app(pid: i32) -> Ref = "AXUIElementCreateApplication"
+    fn ax_timeout(e: Ref, s: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    fn ax_get(e: Ref, k: Ref, mut v: Option<Ref>) -> i32 = "AXUIElementCopyAttributeValue"
+    fn ax_set(e: Ref, k: Ref, v: Ref) -> i32 = "AXUIElementSetAttributeValue"
+    fn ax_perform(e: Ref, k: Ref) -> i32 = "AXUIElementPerformAction"
+    fn ax_window_id(e: Ref, mut id: u32) -> i32 = "_AXUIElementGetWindow"
+    fn ax_from_token(d: Ref) -> Option<Ref> = "_AXUIElementCreateWithRemoteToken"
+    // Functions with no public header, by address: if they ever go missing, `private_symbol` returns 0 and they aren't called.
+    @indirect fn sls_connection(f: u64) -> i32
+    @indirect fn sls_spaces(f: u64, c: i32, what: i32, ids: Ref) -> Option<Ref>
+    @indirect fn sls_displays(f: u64, c: i32) -> Option<Ref>
+    @indirect fn sls_capture(f: u64, c: i32, mut id: u32, n: i32, mode: u32) -> Option<Ref>
+    @indirect fn sls_set_front(f: u64, mut psn: u64, id: u32, mode: u32) -> i32
+    @indirect fn sls_post_event(f: u64, mut psn: u64, @ptr b: [u8]) -> i32
+    // Drawing.
+    fn cg_color(r: f64, g: f64, b: f64, a: f64) -> Ref = "CGColorCreateSRGB"
+    fn image_width(i: Ref) -> u64 = "CGImageGetWidth"
+    fn image_color_space(i: Ref) -> Option<Ref> = "CGImageGetColorSpace"
+    fn image_height(i: Ref) -> u64 = "CGImageGetHeight"
+    fn color_space(name: Ref) -> Ref = "CGColorSpaceCreateWithName"
+    fn bitmap_context(d: u64, w: u64, h: u64, bits: u64, row: u64, c: Ref, mode: u32) -> Option<Ref> = "CGBitmapContextCreate"
+    fn ctx_quality(c: Ref, q: i32) = "CGContextSetInterpolationQuality"
+    fn ctx_draw_image(c: Ref, move m: Rect, i: Ref) = "CGContextDrawImage"
+    fn ctx_image(c: Ref) -> Option<Ref> = "CGBitmapContextCreateImage"
+    fn ctx_add_path(c: Ref, t: Ref) = "CGContextAddPath"
+    fn ctx_fill_path(c: Ref) = "CGContextFillPath"
+    fn ctx_fill_color(c: Ref, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn ctx_fill_rect(c: Ref, move m: Rect) = "CGContextFillRect"
+    fn ctx_scale(c: Ref, x: f64, y: f64) = "CGContextScaleCTM"
+    fn rounded_rect_path(move m: Rect, rx: f64, ry: f64, t: u64) -> Ref = "CGPathCreateWithRoundedRect"
+
+    fn path_create() -> Ref = "CGPathCreateMutable"
+    fn path_move(t: Ref, m: u64, x: f64, y: f64) = "CGPathMoveToPoint"
+    fn path_line(t: Ref, m: u64, x: f64, y: f64) = "CGPathAddLineToPoint"
+    fn path_curve(t: Ref, m: u64, cx: f64, cy: f64, x: f64, y: f64) = "CGPathAddQuadCurveToPoint"
+    fn path_arc(t: Ref, m: u64, x: f64, y: f64, r: f64, start: f64, end: f64, clockwise: bool) = "CGPathAddArc"
+
+    @objc_class("NSObject") fn c_object() -> Ref
+    @objc_class("NSApplication") fn c_app() -> Ref
+    @objc_class("NSEvent") fn c_event() -> Ref
+    @objc_class("NSDate") fn c_date() -> Ref
+    @objc_class("NSNumber") fn c_number() -> Ref
+    @objc_class("NSArray") fn c_array() -> Ref
+    @objc_class("NSDictionary") fn c_dictionary() -> Ref
+    @objc_class("NSWorkspace") fn c_workspace() -> Ref
+    @objc_class("NSRunningApplication") fn c_running_app() -> Ref
+    @objc_class("NSScreen") fn c_screen() -> Ref
+    @objc_class("NSPanel") fn c_panel() -> Ref
+    @objc_class("NSWindow") fn c_window() -> Ref
+    @objc_class("NSView") fn c_view() -> Ref
+    @objc_class("NSVisualEffectView") fn c_effect_view() -> Ref
+    @objc_class("NSTrackingArea") fn c_tracking_area() -> Ref
+    @objc_class("NSAppearance") fn c_appearance() -> Ref
+    @objc_class("NSColor") fn c_color() -> Ref
+    @objc_class("NSFont") fn c_font() -> Ref
+    @objc_class("NSImage") fn c_image() -> Ref
+    @objc_class("NSButton") fn c_button() -> Ref
+    @objc_class("NSTextField") fn c_text_field() -> Ref
+    @objc_class("NSSegmentedControl") fn c_segmented() -> Ref
+    @objc_class("NSSwitch") fn c_switch() -> Ref
+    @objc_class("NSUserDefaults") fn c_defaults() -> Ref
+    @objc_class("NSImageView") fn c_image_view() -> Ref
+    @objc_class("CAShapeLayer") fn c_shape_layer() -> Ref
+    @objc_class("CAGradientLayer") fn c_gradient_layer() -> Ref
+    @objc_class("NSURL") fn c_url() -> Ref
+    @objc_class("NSBitmapImageRep") fn c_bitmap_rep() -> Ref
+    @objc_class("CALayer") fn c_layer() -> Ref
+    @objc_class("CATextLayer") fn c_text_layer() -> Ref
+    @objc_class("CATransaction") fn c_transaction() -> Ref
+    @objc_class("NSLocale") fn c_locale() -> Ref
+    @objc_class("SMAppService") fn c_app_service() -> Ref
+
+    @objc("alloc") fn alloc(c: Ref) -> Ref
+    @objc("init") fn init(c: Ref) -> Ref
+    @objc("new") fn new(c: Ref) -> Ref
+    @objc("autorelease") fn autorelease(c: Ref) -> Ref
+    @objc("isEqual:") fn is_equal(a: Ref, b: Ref) -> bool
+    @objc("UTF8String") fn utf8(s: Ref) -> std.ffi.CStr
+    @objc("count") fn count(l: Ref) -> u64
+    @objc("objectAtIndex:") fn at(l: Ref, i: u64) -> Ref
+    @objc("objectForKey:") fn get(d: Ref, k: Ref) -> Option<Ref>
+    @objc("arrayWithObject:") fn array_of(c: Ref, x: Ref) -> Ref
+    @objc("arrayByAddingObject:") fn array_adding(l: Ref, x: Ref) -> Ref
+    @objc("dictionaryWithObject:forKey:") fn dict_of(c: Ref, x: Ref, k: Ref) -> Ref
+    @objc("numberWithUnsignedInt:") fn number(c: Ref, n: u32) -> Ref
+    @objc("numberWithBool:") fn number_bool(c: Ref, b: bool) -> Ref
+    @objc("unsignedLongLongValue") fn as_u64(n: Ref) -> u64
+    @objc("intValue") fn as_i32(n: Ref) -> i32
+    @objc("doubleValue") fn as_f64(n: Ref) -> f64
+    @objc("boolValue") fn as_bool(n: Ref) -> bool
+
+    @objc("preferredLanguages") fn preferred_languages(c: Ref) -> Ref
+    @objc("sharedApplication") fn shared_app(c: Ref) -> Ref
+    @objc("setActivationPolicy:") fn set_activation_policy(a: Ref, p: i64) -> bool
+    @objc("setDelegate:") fn set_delegate(a: Ref, d: Ref)
+    @objc("finishLaunching") fn finish_launching(a: Ref)
+    @objc("activate") fn activate(a: Ref)
+    @objc("terminate:") fn terminate_app(a: Ref, from: Option<Ref>)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(a: Ref, m: u64, end: Ref, mode: Ref, dequeue: bool) -> Option<Ref>
+    @objc("sendEvent:") fn send_event(a: Ref, e: Ref)
+    @objc("postEvent:atStart:") fn post_event(a: Ref, e: Ref, before: bool)
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:") fn other_event(c: Ref, t: u64, move p: Point, flags: u64, time: f64, window: i64, context: u64, sub: i16, d1: i64, d2: i64) -> Ref
+    @objc("type") fn event_type(e: Ref) -> u64
+    @objc("subtype") fn event_subtype(e: Ref) -> i16
+    @objc("data1") fn event_data1(e: Ref) -> i64
+    @objc("data2") fn event_data2(e: Ref) -> i64
+    @objc("windowNumber") fn window_number(e: Ref) -> i64
+    @objc("locationInWindow") fn event_location(e: Ref) -> Point
+    @objc("mouseLocation") fn mouse_location(c: Ref) -> Point
+    @objc("distantFuture") fn distant_future(c: Ref) -> Ref
+    @objc("dateWithTimeIntervalSinceNow:") fn date_after(c: Ref, s: f64) -> Ref
+
+    @objc("sharedWorkspace") fn shared_workspace(c: Ref) -> Ref
+    @objc("notificationCenter") fn notification_center(m: Ref) -> Ref
+    @objc("addObserver:selector:name:object:") fn add_observer(c: Ref, target: Ref, s: u64, name: Ref, from: u64)
+    @objc("userInfo") fn user_info(n: Ref) -> Option<Ref>
+    @objc("runningApplications") fn running_apps(m: Ref) -> Ref
+    @objc("frontmostApplication") fn frontmost_app(m: Ref) -> Option<Ref>
+    @objc("openURL:") fn open_url(m: Ref, u: Ref) -> bool
+    @objc("URLWithString:") fn url(c: Ref, s: Ref) -> Ref
+    @objc("runningApplicationWithProcessIdentifier:") fn running_app(c: Ref, pid: i32) -> Option<Ref>
+    @objc("processIdentifier") fn pid(a: Ref) -> i32
+    @objc("activationPolicy") fn activation_policy(a: Ref) -> i64
+    @objc("localizedName") fn localized_name(a: Ref) -> Option<Ref>
+    @objc("icon") fn app_icon(a: Ref) -> Option<Ref>
+    @objc("isHidden") fn is_hidden(a: Ref) -> bool
+    @objc("hide") fn hide(a: Ref) -> bool
+    @objc("unhide") fn unhide(a: Ref) -> bool
+    @objc("terminate") fn quit(a: Ref) -> bool
+    @objc("activateWithOptions:") fn activate_with(a: Ref, o: u64) -> bool
+
+    @objc("screens") fn screens(c: Ref) -> Ref
+    @objc("frame") fn frame(v: Ref) -> Rect
+    @objc("bounds") fn bounds(v: Ref) -> Rect
+    @objc("visibleFrame") fn visible_frame(p: Ref) -> Rect
+    @objc("backingScaleFactor") fn backing_scale(p: Ref) -> f64
+
+    @objc("initWithContentRect:styleMask:backing:defer:") fn window_init(v: Ref, move m: Rect, style: u64, backing: u64, deferred: bool) -> Ref
+    @objc("setFrame:display:") fn set_window_frame(v: Ref, move m: Rect, display: bool)
+    @objc("setLevel:") fn set_level(v: Ref, n: i64)
+    @objc("setOpaque:") fn set_opaque(v: Ref, on: bool)
+    @objc("setBackgroundColor:") fn set_background(v: Ref, c: Ref)
+    @objc("clearColor") fn clear_color(c: Ref) -> Ref
+    @objc("setHasShadow:") fn set_shadow(v: Ref, on: bool)
+    @objc("setHidesOnDeactivate:") fn set_hides_on_deactivate(v: Ref, on: bool)
+    @objc("setReleasedWhenClosed:") fn set_released_when_closed(v: Ref, on: bool)
+    @objc("setAnimationBehavior:") fn set_animation(v: Ref, n: i64)
+    @objc("setCollectionBehavior:") fn set_collection_behavior(v: Ref, n: u64)
+    @objc("setAppearance:") fn set_appearance(v: Ref, a: Option<Ref>)
+    @objc("appearanceNamed:") fn appearance(c: Ref, n: Ref) -> Option<Ref>
+    @objc("setAcceptsMouseMovedEvents:") fn set_mouse_moved(v: Ref, on: bool)
+    @objc("setContentView:") fn set_content_view(v: Ref, x: Ref)
+    @objc("orderFrontRegardless") fn order_front(v: Ref)
+    @objc("orderOut:") fn order_out(v: Ref, from: u64)
+    @objc("makeKeyAndOrderFront:") fn make_key_and_front(v: Ref, from: u64)
+    @objc("center") fn center(v: Ref)
+    @objc("setContentSize:") fn set_content_size(v: Ref, move t: Size)
+    @objc("setTitle:") fn set_title(v: Ref, s: Ref)
+    @objc("title") fn title(v: Ref) -> Ref
+    @objc("isVisible") fn is_visible(v: Ref) -> bool
+    @objc("isKeyWindow") fn is_key(v: Ref) -> bool
+    @objc("isMiniaturized") fn is_miniaturized(v: Ref) -> bool
+    @objc("isActive") fn is_active(a: Ref) -> bool
+
+    @objc("setMaterial:") fn set_material(v: Ref, n: i64)
+    @objc("setState:") fn set_state(v: Ref, n: i64)
+    @objc("state") fn state(v: Ref) -> i64
+    @objc("setBlendingMode:") fn set_blending(v: Ref, n: i64)
+    @objc("setMaskImage:") fn set_mask_image(v: Ref, i: Ref)
+    @objc("initWithCGImage:size:") fn image_init(i: Ref, g: Ref, move t: Size) -> Ref
+    @objc("setCapInsets:") fn set_cap_insets(i: Ref, move b: Rect)
+    @objc("setResizingMode:") fn set_resizing_mode(i: Ref, n: i64)
+    @objc("setWantsLayer:") fn set_wants_layer(v: Ref, on: bool)
+    @objc("layer") fn layer(v: Ref) -> Ref
+    @objc("setAutoresizingMask:") fn set_autoresizing(v: Ref, n: u64)
+    @objc("addSubview:") fn add_subview(v: Ref, x: Ref)
+    @objc("addTrackingArea:") fn add_tracking(v: Ref, z: Ref)
+    @objc("initWithRect:options:owner:userInfo:") fn tracking_init(z: Ref, move m: Rect, o: u64, from: Ref, x: u64) -> Ref
+
+    @objc("addSublayer:") fn add_sublayer(a: Ref, b: Ref)
+    @objc("setFrame:") fn set_frame(a: Ref, move m: Rect)
+    @objc("setHidden:") fn set_hidden(a: Ref, on: bool)
+    @objc("setContents:") fn set_contents(a: Ref, x: Option<Ref>)
+    @objc("setContentsScale:") fn set_contents_scale(a: Ref, e: f64)
+    @objc("setContentsGravity:") fn set_gravity(a: Ref, s: Ref)
+    @objc("setMinificationFilter:") fn set_min_filter(a: Ref, s: Ref)
+    @objc("setOpacity:") fn set_opacity(a: Ref, o: f32)
+    @objc("setCornerRadius:") fn set_corner_radius(a: Ref, r: f64)
+    @objc("setBorderWidth:") fn set_border_width(a: Ref, w: f64)
+    @objc("setBorderColor:") fn set_border_color(a: Ref, c: Ref)
+    @objc("renderInContext:") fn render(a: Ref, c: Ref)
+    @objc("setFont:") fn set_font(t: Ref, f: Ref)
+    @objc("setFontSize:") fn set_font_size(t: Ref, n: f64)
+    @objc("setTruncationMode:") fn set_truncation(t: Ref, s: Ref)
+    @objc("setForegroundColor:") fn set_foreground(t: Ref, c: Ref)
+    @objc("setString:") fn set_string(t: Ref, s: Ref)
+    @objc("systemFontOfSize:weight:") fn system_font(c: Ref, n: f64, weight: f64) -> Ref
+    @objc("begin") fn transaction_begin(c: Ref)
+    @objc("setDisableActions:") fn disable_actions(c: Ref, on: bool)
+    @objc("commit") fn transaction_commit(c: Ref)
+    @objc("flush") fn transaction_flush(c: Ref)
+
+    @objc("checkboxWithTitle:target:action:") fn checkbox(c: Ref, s: Ref, a: Ref, what: u64) -> Ref
+    @objc("buttonWithTitle:target:action:") fn button(c: Ref, s: Ref, a: Ref, what: u64) -> Ref
+    @objc("segmentedControlWithLabels:trackingMode:target:action:") fn segmented(c: Ref, l: Ref, mode: u64, a: Ref, what: u64) -> Ref
+    @objc("setSelectedSegment:") fn select_segment(t: Ref, n: i64)
+    @objc("selectedSegment") fn selected_segment(t: Ref) -> i64
+    @objc("setSelectedSegmentBezelColor:") fn set_segment_tint(t: Ref, c: Ref)
+    @objc("setTag:") fn set_tag(c: Ref, n: i64)
+    @objc("tag") fn tag(c: Ref) -> i64
+    @objc("setTarget:") fn set_target(c: Ref, a: Ref)
+    @objc("setAction:") fn set_action(c: Ref, what: u64)
+    @objc("standardUserDefaults") fn standard_defaults(c: Ref) -> Ref
+    @objc("setObject:forKey:") fn set_object(m: Ref, x: Ref, k: Ref)
+    @objc("setBordered:") fn set_bordered(b: Ref, on: bool)
+    @objc("setContentTintColor:") fn set_tint(b: Ref, c: Ref)
+    @objc("setKeyEquivalent:") fn set_key_equivalent(b: Ref, s: Ref)
+    @objc("labelWithString:") fn label(c: Ref, s: Ref) -> Ref
+    @objc("wrappingLabelWithString:") fn wrapping_label(c: Ref, s: Ref) -> Ref
+    @objc("setStringValue:") fn set_text(r: Ref, s: Ref)
+    @objc("setTextColor:") fn set_text_color(r: Ref, c: Ref)
+    @objc("setAlignment:") fn set_alignment(r: Ref, n: i64)
+    @objc("colorWithCGColor:") fn color_from_cg(c: Ref, x: Ref) -> Ref
+    @objc("imageNamed:") fn image_named(c: Ref, s: Ref) -> Ref
+    @objc("imageViewWithImage:") fn image_view(c: Ref, i: Ref) -> Ref
+    @objc("setImageScaling:") fn set_image_scaling(e: Ref, n: u64)
+    @objc("setTitlebarAppearsTransparent:") fn set_titlebar_transparent(v: Ref, on: bool)
+    @objc("setTitleVisibility:") fn set_title_visibility(v: Ref, n: i64)
+    @objc("setMovableByWindowBackground:") fn set_movable_by_background(v: Ref, on: bool)
+    @objc("setPath:") fn set_path(f: Ref, t: Ref)
+    @objc("setColors:") fn set_colors(d: Ref, l: Ref)
+    @objc("setMask:") fn set_mask(a: Ref, m: Ref)
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn bitmap_for_view(v: Ref, move m: Rect) -> Ref
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn cache_display(v: Ref, move m: Rect, a: Ref)
+    @objc("mainAppService") fn main_app_service(c: Ref) -> Ref
+    @objc("status") fn service_status(i: Ref) -> i64
+    @objc("registerAndReturnError:") fn service_register(i: Ref, e: u64) -> bool
+    @objc("unregisterAndReturnError:") fn service_unregister(i: Ref, e: u64) -> bool
+    @objc("initWithCGImage:") fn bitmap_init(m: Ref, g: Ref) -> Ref
+    @objc("representationUsingType:properties:") fn bitmap_data(m: Ref, t: u64, d: Ref) -> Ref
+    @objc("dictionary") fn empty_dict(c: Ref) -> Ref
+    @objc("writeToFile:atomically:") fn write_file(d: Ref, f: Ref, on: bool) -> bool
+}
+
+/// A system string that releases itself at the end of the loop turn.
+pub fn ns(s: str) -> Ref needs { Mac } { Mac.autorelease(Mac.string_create(0, s, 0x0800_0100, false)) }
+pub fn text(s: Ref) -> str needs { Mac } { Mac.utf8(s).to_str() ?? "" }
+pub fn ms() -> f64 needs { Mac } { Mac.now() * 1000.0 }
+
+/// Reads an Accessibility attribute. It can be slow: never on the main thread.
+pub fn attribute(e: Ref, k: str) -> Option<Ref> needs { Mac } {
+    let v: Option<Ref> = .None
+    if Mac.ax_get(e, ns(k), mut v) != 0 { return .None }
+    if v is .Some(x) { .Some(Mac.autorelease(x)) } else { .None }
+}
+
+/// The address of a function with no public header, or 0.
+pub fn private_symbol(name: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.dlsym(Mac.dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", 1), name)
+}
+
+// ---- Notices: everything that happens off the main thread reaches it as an event in its queue.
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Tab, TabBack, Release, Cancel, Arrow, Hover, Click, Action, Focus, SpaceChanged, AppQuit, Learned, Thumbnail, Reopen, LoginItem, GrantAccessibility, GrantScreen, SettingChanged, Nothing }
+
+@derive(Copy)
+pub struct Message { pub kind: Kind, pub a: i64 = 0, pub b: i64 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+const KINDS: [Kind; 18] = [.Tab, .TabBack, .Release, .Cancel, .Arrow, .Hover, .Click, .Action, .Focus, .SpaceChanged, .AppQuit, .Learned, .Thumbnail, .Reopen, .LoginItem, .GrantAccessibility, .GrantScreen, .SettingChanged]
+const OUR_SUBTYPE: i16 = 7000
+
+/// From any thread.
+pub fn post(t: Kind, a: i64, b: i64) needs { Mac } {
+    for i in 0..KINDS.len() {
+        if KINDS[i] == t {
+            let e = Mac.other_event(Mac.c_event(), 15, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, 0, OUR_SUBTYPE + i.to_i16(), a, b)
+            Mac.post_event(Mac.shared_app(Mac.c_app()), e, false)
+        }
+    }
+}
+
+pub fn message_from(e: Ref) -> Option<Message> needs { Mac } {
+    if Mac.event_type(e) != 15 { return .None }
+    let n = Mac.event_subtype(e) - OUR_SUBTYPE
+    if n < 0 || n >= 18 { return .None }
+    .Some(Message { kind: KINDS[n.to_u64()], a: Mac.event_data1(e), b: Mac.event_data2(e) })
+}
+
+// ---- Memory that travels between threads. Each block has a single owner: whoever receives it frees it.
+
+/// Slot `as_i32` of a block of 64-bit numbers.
+pub fn read_slot(p: u64, i: u64) -> u64 needs { Mac } {
+    let v: u64 = 0
+    let _ = Mac.copy_from(mut v, p + i * 8, 8)
+    v
+}
+pub fn write_slot(p: u64, i: u64, value: u64) needs { Mac } {
+    let v = value
+    let _ = Mac.copy_to(p + i * 8, mut v, 8)
+}

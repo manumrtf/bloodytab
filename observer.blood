@@ -1,0 +1,72 @@
+/// What the system tells the app (changes of app and of space) and how things are asked of it.
+namespace bloodytab
+
+/// Which app a system notification is about.
+priv fn app_of(n: Ref) -> i64 needs { Mac } {
+    if Mac.user_info(n) is .Some(d) && Mac.get(d, ns("NSWorkspaceApplicationKey")) is .Some(a) { Mac.pid(a).to_i64() } else { 0 }
+}
+
+@c_fn("bt_app_activated") pub fn bt_app_activated(_s: u64, _c: u64, n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.Focus, app_of(n), 0) } } }
+@c_fn("bt_app_terminated") pub fn bt_app_terminated(_s: u64, _c: u64, n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.AppQuit, app_of(n), 0) } } }
+@c_fn("bt_space_changed") pub fn bt_space_changed(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.SpaceChanged, 0, 0) } } }
+@c_fn("bt_login_item") pub fn bt_login_item(_s: u64, _c: u64, b: Ref) { provide { std.Unsafe } { provide { Mac } { post(.LoginItem, Mac.state(b), 0) } } }
+/// A settings control. Its tag says which one: the first three are segmented, then two switches and the "Icons only" button.
+@c_fn("bt_setting_changed") pub fn bt_setting_changed(_s: u64, _c: u64, b: Ref) {
+    provide { std.Unsafe } { provide { Mac } {
+        let n = Mac.tag(b)
+        if n == 5 { post(.SettingChanged, 1, 1) } else { post(.SettingChanged, n, if n < 3 { Mac.selected_segment(b) } else { Mac.state(b) }) }
+    } }
+}
+@c_fn("bt_grant_accessibility") pub fn bt_grant_accessibility(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.GrantAccessibility, 0, 0) } } }
+@c_fn("bt_grant_screen") pub fn bt_grant_screen(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.GrantScreen, 0, 0) } } }
+@c_fn("bt_reopen") pub fn bt_reopen(_s: u64, _c: u64, _a: Ref, _v: bool) -> bool {
+    provide { std.Unsafe } { provide { Mac } { post(.Reopen, 0, 0) } }
+    false
+}
+
+/// The object that listens. It is also the app's delegate and the target of the buttons.
+pub fn create_observer() -> Ref needs { Mac } {
+    let .Some(c) = Mac.class_create(Mac.c_object(), c"BloodyTabObserver", 0) else { return Mac.new(Mac.c_object()) }
+    let _ = Mac.class_add_method(c, Mac.selector(c"appActivated:"), Mac.activated_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"appTerminated:"), Mac.terminated_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"spaceChanged:"), Mac.space_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"loginItem:"), Mac.login_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"settingChanged:"), Mac.setting_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"grantAccessibility:"), Mac.accessibility_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"grantScreen:"), Mac.screen_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"applicationShouldHandleReopen:hasVisibleWindows:"), Mac.reopen_callback().raw(), c"B@:@B")
+    Mac.class_register(c)
+    let observer = Mac.new(c)
+    let n = Mac.notification_center(Mac.shared_workspace(Mac.c_workspace()))
+    Mac.add_observer(n, observer, Mac.selector(c"appActivated:"), ns("NSWorkspaceDidActivateApplicationNotification"), 0)
+    Mac.add_observer(n, observer, Mac.selector(c"appTerminated:"), ns("NSWorkspaceDidTerminateApplicationNotification"), 0)
+    Mac.add_observer(n, observer, Mac.selector(c"spaceChanged:"), ns("NSWorkspaceActiveSpaceDidChangeNotification"), 0)
+    observer
+}
+
+pub fn open_privacy_settings(which: str) needs { Mac } {
+    let _ = Mac.open_url(Mac.shared_workspace(Mac.c_workspace()), Mac.url(Mac.c_url(), ns("x-apple.systempreferences:com.apple.preference.security?$which")))
+}
+
+/// Adds the app to the login items or removes it.
+pub fn set_login_item(on: bool) needs { Mac } {
+    let s = Mac.main_app_service(Mac.c_app_service())
+    let _ = if on { Mac.service_register(s, 0) } else { Mac.service_unregister(s, 0) }
+}
+
+// ---- Settings, stored where any Mac app stores them.
+
+const KEYS: [str; 5] = ["useOption", "iconsOnly", "size", "minimized", "otherSpaces"]
+
+pub fn load_settings() -> Settings needs { Mac } {
+    let m = Mac.standard_defaults(Mac.c_defaults())
+    let a = Settings {}
+    for i in 0..KEYS.len() { if Mac.get(m, ns(KEYS[i])) is .Some(x) { a = a.updated(i.to_i64(), Mac.as_i32(x).to_i64()) } }
+    a
+}
+
+/// Saves just one, with the same numbers its control sends.
+pub fn save_setting(which: i64, value: i64) needs { Mac } {
+    if which < 0 || which >= 5 || value < 0 { return }
+    Mac.set_object(Mac.standard_defaults(Mac.c_defaults()), Mac.number(Mac.c_number(), value.to_u32()), ns(KEYS[which.to_u64()]))
+}

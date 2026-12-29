@@ -1,0 +1,208 @@
+/// The panel: system layers that are created once and reused.
+namespace bloodytab
+
+@derive(Copy)
+pub struct Cell { box: Ref, icon: Ref, mini: Ref, large: Ref, title: Ref, window: u32 = 0 }
+
+pub struct Panel {
+    pub window: Ref
+    pub view: Ref
+    priv highlight: Ref
+    pub cells: Vec<Cell> = []
+    pub used: u64 = 0
+    pub scale: f64 = 2.0
+    priv height: f64 = 0.0
+    /// The usable part of the screen it appears on.
+    pub area: Rect
+}
+
+/// A frame measured from the top, as in the grid, inside something `height` high: macOS measures from the bottom.
+pub fn from_top(height: f64, x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y: height - y - h, w, h } }
+
+priv fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+
+/// A round-cornered image that stretches from the centre: it clips the glass and its shadow.
+priv fn mask(r: f64) -> Ref needs { Mac } {
+    let l = r * 2.0 + 1.0
+    let cs = Mac.color_space(ns("kCGColorSpaceSRGB"))
+    defer Mac.release(cs)
+    let i = Mac.autorelease(Mac.alloc(Mac.c_image()))
+    let .Some(z) = Mac.bitmap_context(0, (l * 2.0).to_u64(), (l * 2.0).to_u64(), 8, 0, cs, 0x2002) else { return i }
+    defer Mac.release(z)
+    let t = Mac.rounded_rect_path(rect(0.0, 0.0, l * 2.0, l * 2.0), r * 2.0, r * 2.0, 0)
+    defer Mac.release(t)
+    Mac.ctx_fill_color(z, 0.0, 0.0, 0.0, 1.0)
+    Mac.ctx_add_path(z, t)
+    Mac.ctx_fill_path(z)
+    let .Some(g) = Mac.ctx_image(z) else { return i }
+    defer Mac.release(g)
+    let x = Mac.image_init(i, g, Size { w: l, h: l })
+    Mac.set_cap_insets(x, rect(r, r, r, r))
+    Mac.set_resizing_mode(x, 1)
+    x
+}
+
+pub fn Panel.create() -> Panel needs { Mac } {
+    let v = Mac.window_init(Mac.alloc(Mac.c_panel()), rect(0.0, 0.0, 400.0, 200.0), 128, 2, false)
+    Mac.set_level(v, 101)
+    Mac.set_opaque(v, false)
+    Mac.set_background(v, Mac.clear_color(Mac.c_color()))
+    Mac.set_shadow(v, true)
+    Mac.set_hides_on_deactivate(v, false)
+    Mac.set_released_when_closed(v, false)
+    Mac.set_animation(v, 2)
+    // On every space, over full-screen apps too, and left out of Mission Control.
+    Mac.set_collection_behavior(v, 1 | 16 | 64 | 256)
+    Mac.set_appearance(v, Mac.appearance(Mac.c_appearance(), ns("NSAppearanceNameDarkAqua")))
+    Mac.set_mouse_moved(v, true)
+    let k = Mac.new(Mac.c_effect_view())
+    Mac.set_material(k, 13)
+    Mac.set_state(k, 1)
+    Mac.set_blending(k, 0)
+    Mac.set_mask_image(k, mask(20.0))
+    Mac.set_content_view(v, k)
+    let view = Mac.new(Mac.c_view())
+    Mac.set_wants_layer(view, true)
+    Mac.set_frame(view, Mac.bounds(k))
+    Mac.set_autoresizing(view, 18)
+    Mac.add_subview(k, view)
+    // Mouse moves, always, over everything visible.
+    Mac.add_tracking(view, Mac.autorelease(Mac.tracking_init(Mac.alloc(Mac.c_tracking_area()), rect(0.0, 0.0, 0.0, 0.0), 0x282, view, 0)))
+    let background = Mac.layer(view)
+    let highlight = Mac.new(Mac.c_layer())
+    Mac.set_corner_radius(highlight, 12.0)
+    let (fill, border) = (Mac.cg_color(1.0, 1.0, 1.0, 0.16), Mac.cg_color(1.0, 1.0, 1.0, 0.55))
+    Mac.set_background(highlight, fill)
+    Mac.set_border_color(highlight, border)
+    Mac.set_border_width(highlight, 1.5)
+    Mac.release(fill)
+    Mac.release(border)
+    Mac.add_sublayer(background, highlight)
+    Panel { window: v, view, highlight, area: rect(0.0, 0.0, 1440.0, 900.0) }
+}
+
+/// Picks the screen the mouse is on.
+pub fn Panel.choose_screen(mut p: Panel) needs { Mac } {
+    let r = Mac.mouse_location(Mac.c_event())
+    let l = Mac.screens(Mac.c_screen())
+    for i in 0..Mac.count(l) {
+        let s = Mac.at(l, i)
+        let m = Mac.frame(s)
+        if i == 0 || (r.x >= m.x && r.x < m.x + m.w && r.y >= m.y && r.y < m.y + m.h) {
+            p.area = Mac.visible_frame(s)
+            p.scale = Mac.backing_scale(s)
+        }
+    }
+}
+
+priv fn new_cell(background: Ref) -> Cell needs { Mac } {
+    let c = Mac.c_layer()
+    let k = Cell { box: Mac.new(c), icon: Mac.new(c), mini: Mac.new(c), large: Mac.new(c), title: Mac.new(Mac.c_text_layer()) }
+    for x in [k.mini, k.icon, k.large] { Mac.set_gravity(x, ns("resizeAspect")) }
+    Mac.set_min_filter(k.mini, ns("trilinear"))
+    Mac.set_font(k.title, Mac.system_font(Mac.c_font(), 12.0, 0.23))
+    Mac.set_font_size(k.title, 12.0)
+    Mac.set_truncation(k.title, ns("end"))
+    let white = Mac.cg_color(1.0, 1.0, 1.0, 0.92)
+    Mac.set_foreground(k.title, white)
+    Mac.release(white)
+    for x in [k.mini, k.large, k.icon, k.title] { Mac.add_sublayer(k.box, x) }
+    Mac.add_sublayer(background, k.box)
+    k
+}
+
+priv fn begin_instant() needs { Mac } {
+    Mac.transaction_begin(Mac.c_transaction())
+    Mac.disable_actions(Mac.c_transaction(), true)
+}
+
+priv fn set_thumbnail(c: Cell, v: Window, icon: Option<Ref>) needs { Mac } {
+    let present = v.thumbnail.is_some()
+    Mac.set_contents(c.mini, v.thumbnail)
+    Mac.set_opacity(c.mini, if v.visible { 1.0 } else { 0.55 })
+    Mac.set_hidden(c.large, present)
+    Mac.set_contents(c.large, if present { .None } else { icon })
+}
+
+/// Draws the list in the grid. Doesn't show it.
+pub fn Panel.render(mut p: Panel, mut m: World, items: Vec<WindowInfo>, r: Grid, sel: u64) needs { Mac } {
+    let (w, h) = (r.w.to_f64(), r.h.to_f64())
+    let s = p.area
+    p.height = h.ceil()
+    Mac.set_window_frame(p.window, rect((s.x + (s.w - w) / 2.0).floor(), (s.y + (s.h - h) / 2.0).floor(), w.ceil(), h.ceil()), false)
+    begin_instant()
+    while p.cells.len() < items.len() { p.cells.push(new_cell(Mac.layer(p.view))) }
+    for i in 0..items.len() {
+        let .Some(iv) = m.window(items[i].id) else { continue }
+        let .Some(ia) = m.app(items[i].pid) else { continue }
+        if m.apps[ia].icon.is_none() && Mac.app_icon(m.apps[ia].app) is .Some(x) { m.apps[ia].icon = .Some(Mac.retain(x)) }
+        p.cells[i].window = items[i].id
+        let (c, q) = (p.cells[i], r.boxes[i])
+        let (cw, ch) = (q.w.to_f64(), q.h.to_f64())
+        Mac.set_hidden(c.box, false)
+        Mac.set_frame(c.box, from_top(p.height, q.x.to_f64(), q.y.to_f64(), cw, ch))
+        for x in [c.icon, c.title, c.large] { Mac.set_contents_scale(x, p.scale) }
+        Mac.set_frame(c.icon, from_top(ch, 8.0, 5.0, 18.0, 18.0))
+        Mac.set_contents(c.icon, m.apps[ia].icon)
+        Mac.set_frame(c.title, from_top(ch, 31.0, 6.0, std.num.max(cw - 39.0, 0.0), 17.0))
+        let app = m.apps[ia].app
+        let t = m.windows[iv].title.clone()
+        if t.is_empty() && Mac.localized_name(app) is .Some(n) { t = text(n) }
+        Mac.set_string(c.title, ns(if m.windows[iv].minimized { "↓ $t" } else if Mac.is_hidden(app) { "◌ $t" } else { t }))
+        Mac.set_frame(c.mini, from_top(ch, 8.0, 28.0, cw - 16.0, ch - 36.0))
+        let l = if m.thumbnails { std.num.min(72.0, ch - 48.0) } else { ch - 48.0 }
+        Mac.set_frame(c.large, from_top(ch, cw / 2.0 - l / 2.0, 28.0 + (ch - 36.0 - l) / 2.0, l, l))
+        set_thumbnail(c, m.windows[iv], m.apps[ia].icon)
+    }
+    for i in items.len()..p.cells.len() {
+        Mac.set_hidden(p.cells[i].box, true)
+        Mac.set_contents(p.cells[i].mini, .None)
+        p.cells[i].window = 0
+    }
+    p.used = items.len()
+    Mac.set_hidden(p.highlight, items.is_empty())
+    Mac.transaction_commit(Mac.c_transaction())
+    p.highlight_at(r.boxes, sel)
+}
+
+pub fn Panel.highlight_at(p: Panel, boxes: Vec<Box>, sel: u64) needs { Mac } {
+    if sel >= boxes.len() { return }
+    let c = boxes[sel]
+    begin_instant()
+    Mac.set_frame(p.highlight, from_top(p.height, c.x.to_f64(), c.y.to_f64(), c.w.to_f64(), c.h.to_f64()))
+    Mac.transaction_commit(Mac.c_transaction())
+}
+
+/// Changes the thumbnail of one window only.
+pub fn Panel.redraw(p: Panel, m: World, id: u32) needs { Mac } {
+    let .Some(v) = m.window(id) else { return }
+    begin_instant()
+    for i in 0..p.used { if p.cells[i].window == id { set_thumbnail(p.cells[i], m.windows[v], .None) } }
+    Mac.transaction_commit(Mac.c_transaction())
+}
+
+pub fn Panel.show(p: Panel) needs { Mac } {
+    Mac.order_front(p.window)
+    Mac.transaction_flush(Mac.c_transaction())
+}
+pub fn Panel.hide(p: Panel) needs { Mac } {
+    Mac.order_out(p.window, 0)
+    Mac.transaction_flush(Mac.c_transaction())
+}
+
+/// For tests: the panel as a PNG, without the background glass.
+pub fn Panel.save_png(p: Panel, path: str) needs { Mac } {
+    let t = Mac.bounds(p.view)
+    let cs = Mac.color_space(ns("kCGColorSpaceSRGB"))
+    defer Mac.release(cs)
+    let .Some(z) = Mac.bitmap_context(0, (t.w * 2.0).to_u64(), (t.h * 2.0).to_u64(), 8, 0, cs, 0x2002) else { return }
+    defer Mac.release(z)
+    Mac.ctx_scale(z, 2.0, 2.0)
+    Mac.ctx_fill_color(z, 0.13, 0.13, 0.15, 1.0)
+    Mac.ctx_fill_rect(z, rect(0.0, 0.0, t.w, t.h))
+    Mac.render(Mac.layer(p.view), z)
+    let .Some(g) = Mac.ctx_image(z) else { return }
+    defer Mac.release(g)
+    let b = Mac.autorelease(Mac.bitmap_init(Mac.alloc(Mac.c_bitmap_rep()), g))
+    let _ = Mac.write_file(Mac.bitmap_data(b, 4, Mac.empty_dict(Mac.c_dictionary())), ns(path), true)
+}

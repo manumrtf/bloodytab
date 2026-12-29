@@ -1,0 +1,551 @@
+/// Which windows there are. The window server gives the list in a few milliseconds; Accessibility only settles doubts, always
+/// on each app's own queue: if one hangs, its queue waits and nobody else does.
+namespace bloodytab
+
+pub struct App {
+    pub pid: i32
+    pub app: Ref
+    pub queue: Ref
+    pub icon: Option<Ref> = .None
+    pub listed_ids: Vec<u32> = []
+    pub querying: bool = false
+    pub again: bool = false
+}
+
+pub struct Window {
+    pub id: u32
+    pub pid: i32
+    pub category: u32 = 0
+    pub visible: bool = false
+    pub minimized: bool = false
+    /// Its app answered without naming it.
+    pub missing: bool = false
+    /// On another space; finding it has already been tried.
+    pub remote: bool = false
+    pub searched: bool = false
+    pub title: str = ""
+    pub element: Option<Ref> = .None
+    pub thumbnail: Option<Ref> = .None
+    pub captured_at: f64 = 0.0
+    pub capturing: bool = false
+}
+
+pub struct World {
+    pub apps: Vec<App> = []
+    pub windows: Vec<Window> = []
+    /// The ones that make the thumbnails, and which window each is on: 0 means it is free.
+    pub workers: Vec<Ref> = []
+    pub busy: Vec<u32> = []
+    /// The ones waiting for a free one. At this point they can still be moved up or dropped.
+    pub pending: Vec<u32> = []
+    pub can_capture: bool = false
+    /// Whether thumbnails are wanted, and how high.
+    pub thumbnails: bool = true
+    pub height: f64 = 150.0
+}
+
+pub fn World.app(mut m: World, pid: i32) -> Option<u64> needs { Mac } {
+    for i in 0..m.apps.len() { if m.apps[i].pid == pid { return .Some(i) } }
+    let .Some(a) = Mac.running_app(Mac.c_running_app(), pid) else { return .None }
+    m.apps.push(App { pid, app: Mac.retain(a), queue: Mac.queue_create(c"bloodytab.app", 0) })
+    .Some(m.apps.len() - 1)
+}
+
+pub fn World.window(m: World, id: u32) -> Option<u64> {
+    for i in 0..m.windows.len() { if m.windows[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn World.upsert(mut m: World, id: u32, pid: i32) -> u64 {
+    if m.window(id) is .Some(i) { return i }
+    m.windows.push(Window { id, pid })
+    m.windows.len() - 1
+}
+
+pub fn drop_ref(c: Option<Ref>) needs { Mac } { if c is .Some(x) { Mac.release(x) } }
+
+pub fn World.forget_app(mut m: World, pid: i32) needs { Mac } {
+    for i in 0..m.apps.len() {
+        if m.apps[i].pid == pid {
+            let .Ok(a) = (try m.apps.remove(i)) else { return }
+            Mac.release(a.app)
+            Mac.release(a.queue)
+            drop_ref(a.icon)
+            return
+        }
+    }
+}
+
+priv fn visible_spaces(connection: i32) -> Vec<u64> needs { Mac } {
+    let out: Vec<u64> = []
+    let f = private_symbol(c"SLSCopyManagedDisplaySpaces")
+    if f == 0 { return out }
+    let .Some(l) = Mac.sls_displays(f, connection) else { return out }
+    defer Mac.release(l)
+    for i in 0..Mac.count(l) {
+        if Mac.get(Mac.at(l, i), ns("Current Space")) is .Some(e) && Mac.get(e, ns("id64")) is .Some(n) { out.push(Mac.as_u64(n)) }
+    }
+    out
+}
+
+/// Every app window, front to back. Whatever needs clearing up is asked without waiting for the answer.
+pub fn World.scan(mut m: World) -> Vec<WindowInfo> needs { Mac } {
+    let fs: Vec<WindowInfo> = []
+    let .Some(l) = Mac.window_info(16, 0) else { return fs }
+    defer Mac.release(l)
+    let (k_id, k_layer, k_alpha, k_bounds) = (ns("kCGWindowNumber"), ns("kCGWindowLayer"), ns("kCGWindowAlpha"), ns("kCGWindowBounds"))
+    let (k_pid, k_onscreen, k_name) = (ns("kCGWindowOwnerPID"), ns("kCGWindowIsOnscreen"), ns("kCGWindowName"))
+    let f_connection = private_symbol(c"SLSMainConnectionID")
+    let f_spaces = private_symbol(c"SLSCopySpacesForWindows")
+    let connection: i32 = if f_connection != 0 { Mac.sls_connection(f_connection) } else { 0 }
+    let current_spaces: Vec<u64> = []
+    let looked_up = false
+    let present: Vec<u32> = []
+    let unsure: Vec<i32> = []
+    let me = Mac.getpid()
+    for i in 0..Mac.count(l) {
+        let w = Mac.at(l, i)
+        let .Some(n) = Mac.get(w, k_id) else { continue }
+        let id = Mac.as_u64(n).to_u32()
+        present.push(id)
+        if Mac.get(w, k_layer) is .Some(x) && Mac.as_i32(x) != 0 { continue }
+        if Mac.get(w, k_alpha) is .Some(x) && Mac.as_f64(x) < 0.01 { continue }
+        let r = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let .Some(b) = Mac.get(w, k_bounds) else { continue }
+        if !Mac.rect_from_dict(b, mut r) || r.w < 40.0 || r.h < 40.0 { continue }
+        let .Some(p) = Mac.get(w, k_pid) else { continue }
+        let pid = Mac.as_i32(p)
+        if pid == me { continue }
+        let .Some(ia) = m.app(pid) else { continue }
+        let policy = Mac.activation_policy(m.apps[ia].app)
+        if policy == 2 { continue }
+        let v = m.upsert(id, pid)
+        let visible = if Mac.get(w, k_onscreen) is .Some(x) { Mac.as_bool(x) } else { false }
+        m.windows[v].visible = visible
+        if visible {
+            m.windows[v].minimized = false
+            m.windows[v].remote = false
+        }
+        if Mac.get(w, k_name) is .Some(t) {
+            let s = text(t)
+            if !s.is_empty() { m.windows[v].title = s }
+        }
+        let listed = m.apps[ia].listed_ids.contains(id)
+        let elsewhere = false
+        if !visible && f_spaces != 0 {
+            let e: Vec<u64> = []
+            if Mac.sls_spaces(f_spaces, connection, 7, Mac.array_of(Mac.c_array(), n)) is .Some(x) {
+                for j in 0..Mac.count(x) { e.push(Mac.as_u64(Mac.at(x, j))) }
+                Mac.release(x)
+            }
+            // No space: prepared by the app, never shown.
+            if e.is_empty() && !listed { continue }
+            if !looked_up {
+                current_spaces = visible_spaces(connection)
+                looked_up = true
+            }
+            elsewhere = !e.is_empty() && !current_spaces.is_empty()
+            for x in e { if current_spaces.contains(x) { elsewhere = false } }
+            m.windows[v].remote = elsewhere
+        }
+        let q = m.windows[v].category
+        let to_search = elsewhere && m.windows[v].element.is_none() && !m.windows[v].searched
+        if ((visible && (q == 0 || m.windows[v].missing)) || (!visible && listed) || to_search) && !unsure.contains(pid) { unsure.push(pid) }
+        fs.push(WindowInfo { id, pid, w: r.w.to_f32(), h: r.h.to_f32(), visible, category: q, listed, elsewhere, normal: policy == 0 })
+    }
+    // The full list comes unordered: only the on-screen ones come front to back, when requested separately.
+    if Mac.window_numbers(17, 0) is .Some(z) {
+        let stack: Vec<u32> = []
+        for i in 0..Mac.count(z) { stack.push(Mac.array_raw(z, i.to_i64()).to_u32()) }
+        Mac.release(z)
+        fs = stack_order(fs, stack)
+    }
+    // The ones that no longer exist are forgotten, along with everything of theirs.
+    let i: u64 = 0
+    while i < m.windows.len() {
+        if present.contains(m.windows[i].id) {
+            i += 1
+            continue
+        }
+        let .Ok(v) = (try m.windows.remove(i)) else { break }
+        drop_ref(v.element)
+        drop_ref(v.thumbnail)
+    }
+    for pid in unsure { m.query(pid) }
+    fs
+}
+
+// ---- Requests to an app's queue.
+//
+// A request is a block of 64-bit numbers: what, pid, window, value, element, how many, and the identifiers being looked for.
+// The answer: pid, whether it replied, how many, and for each one id, class, minimised, on this space, title and element.
+
+const QUERY: u64 = 0
+const FOCUS: u64 = 1
+const MINIMIZE: u64 = 2
+const CLOSE: u64 = 3
+
+priv fn enqueue(a: App, what: u64, id: u32, data: u64, element: Option<Ref>, wanted: Vec<u32>) needs { Mac } {
+    let p = Mac.calloc(6 + wanted.len(), 8)
+    write_slot(p, 0, what)
+    write_slot(p, 1, a.pid.to_u64())
+    write_slot(p, 2, id.to_u64())
+    write_slot(p, 3, data)
+    if element is .Some(e) { write_slot(p, 4, Mac.retain(e).raw) }
+    write_slot(p, 5, wanted.len())
+    for i in 0..wanted.len() { write_slot(p, 6 + i, wanted[i].to_u64()) }
+    Mac.queue_async(a.queue, p, Mac.work_callback())
+}
+
+/// Asks an app about its windows. The answer arrives as `Kind.Learned`.
+pub fn World.query(mut m: World, pid: i32) needs { Mac } {
+    if pid == Mac.getpid() { return }
+    let .Some(i) = m.app(pid) else { return }
+    if Mac.activation_policy(m.apps[i].app) == 2 { return }
+    if m.apps[i].querying {
+        m.apps[i].again = true
+        return
+    }
+    m.apps[i].querying = true
+    let remote: Vec<u32> = []
+    for v in mut m.windows {
+        if v.pid == pid && v.remote && v.element.is_none() && !v.searched {
+            v.searched = true
+            remote.push(v.id)
+        }
+    }
+    enqueue(m.apps[i], QUERY, 0, 0, .None, remote)
+}
+
+/// Accessibility doesn't list the windows on other spaces, but it answers if given the element. The low numbers are tried,
+/// which is where windows are, with limited time and only once per window.
+priv fn find_remote(pid: i32, targets: Vec<u64>) -> Vec<Ref> needs { Mac } {
+    let out: Vec<Ref> = []
+    let found: Vec<u32> = []
+    let until = ms() + 400.0
+    let n: u64 = 0
+    while n < 4000 && found.len() < targets.len() && ms() < until {
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(pid.to_u32())
+        b.push_u32_le(0)
+        b.push_u32_le(0x636f_636f)
+        b.push_u64_le(n)
+        n += 1
+        let d = Mac.data_create(0, b.view_of())
+        let e = Mac.ax_from_token(d)
+        Mac.release(d)
+        let .Some(x) = e else { continue }
+        let id: u32 = 0
+        // Buttons also say which window they belong to: only the window itself counts.
+        if Mac.ax_window_id(x, mut id) == 0 && targets.contains(id.to_u64()) && !found.contains(id) && attribute(x, "AXRole") is .Some(role) && text(role) == "AXWindow" {
+            found.push(id)
+            out.push(Mac.autorelease(x))
+        } else { Mac.release(x) }
+    }
+    out
+}
+
+@c_fn("bt_work")
+pub fn bt_work(p: u64) {
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.end_pool(pool)
+        let what = read_slot(p, 0)
+        let pid = read_slot(p, 1).to_i32()
+        if what == QUERY {
+            let targets: Vec<u64> = []
+            for i in 0..read_slot(p, 5) { targets.push(read_slot(p, 6 + i)) }
+            post(.Learned, inspect(pid, targets).to_i64(), 0)
+        } else { act(what, pid, read_slot(p, 2).to_u32(), read_slot(p, 3) == 1, read_slot(p, 4)) }
+        if read_slot(p, 4) != 0 { Mac.release(Ref { raw: read_slot(p, 4) }) }
+        Mac.free(p)
+    } }
+}
+
+/// The windows the app says it has on this space, or nothing if it doesn't answer.
+priv fn app_windows(pid: i32) -> Option<Vec<Ref>> needs { Mac } {
+    let e = Mac.autorelease(Mac.ax_app(pid))
+    let _ = Mac.ax_timeout(e, 1.0)
+    let .Some(l) = attribute(e, "AXWindows") else { return .None }
+    let out: Vec<Ref> = []
+    for i in 0..Mac.count(l) { out.push(Mac.at(l, i)) }
+    .Some(out)
+}
+
+priv fn inspect(pid: i32, targets: Vec<u64>) -> u64 needs { Mac } {
+    let nearby = app_windows(pid)
+    let answered = nearby.is_some()
+    let all = nearby ?? []
+    let listed_count = all.len()
+    if !targets.is_empty() { for x in find_remote(pid, targets) { all.push(x) } }
+    let r = Mac.calloc(3 + all.len() * 6, 8)
+    let n: u64 = 0
+    for i in 0..all.len() {
+        let w = all[i]
+        let id: u32 = 0
+        if Mac.ax_window_id(w, mut id) != 0 || id == 0 { continue }
+        // Without an answer nothing is classified: it will be asked again.
+        let category: u64 = if attribute(w, "AXSubrole") is .Some(s) {
+            let t = text(s)
+            if t == "AXStandardWindow" || t == "AXDialog" { 1 } else { 2 }
+        } else { 0 }
+        let k = 3 + n * 6
+        write_slot(r, k, id.to_u64())
+        write_slot(r, k + 1, category)
+        write_slot(r, k + 2, if attribute(w, "AXMinimized") is .Some(b) && Mac.as_bool(b) { 1 } else { 0 })
+        write_slot(r, k + 3, if i < listed_count { 1 } else { 0 })
+        if attribute(w, "AXTitle") is .Some(t) { write_slot(r, k + 4, Mac.retain(t).raw) }
+        write_slot(r, k + 5, Mac.retain(w).raw)
+        n += 1
+    }
+    write_slot(r, 0, pid.to_u64())
+    write_slot(r, 1, if answered { 1 } else { 0 })
+    write_slot(r, 2, n)
+    r
+}
+
+/// Collects what an app answered. Says whether anything has changed.
+pub fn World.learn(mut m: World, r: u64) -> bool needs { Mac } {
+    let pid = read_slot(r, 0).to_i32()
+    let answered = read_slot(r, 1) == 1
+    let changed = false
+    let listed_ids: Vec<u32> = []
+    for i in 0..read_slot(r, 2) {
+        let k = 3 + i * 6
+        let id = read_slot(r, k).to_u32()
+        let v = m.upsert(id, pid)
+        let category = read_slot(r, k + 1).to_u32()
+        let mini = read_slot(r, k + 2) == 1
+        if category != 0 && category != m.windows[v].category {
+            m.windows[v].category = category
+            changed = true
+        }
+        if mini != m.windows[v].minimized {
+            m.windows[v].minimized = mini
+            changed = true
+        }
+        if read_slot(r, k + 4) != 0 {
+            let t = Ref { raw: read_slot(r, k + 4) }
+            let s = text(t)
+            Mac.release(t)
+            if s != m.windows[v].title {
+                m.windows[v].title = s
+                changed = true
+            }
+        }
+        m.windows[v].missing = false
+        drop_ref(m.windows[v].element)
+        m.windows[v].element = .Some(Ref { raw: read_slot(r, k + 5) })
+        if read_slot(r, k + 3) == 1 { listed_ids.push(id) }
+    }
+    Mac.free(r)
+    let .Some(a) = m.app(pid) else { return changed }
+    if answered {
+        // Ornaments of the app (bars, shadows…): visible, but not windows. It is asked again in case it was late.
+        for v in mut m.windows {
+            if v.pid == pid && v.visible && v.category == 0 && !listed_ids.contains(v.id) {
+                v.category = 2
+                v.missing = true
+                changed = true
+            }
+        }
+        if listed_ids != m.apps[a].listed_ids {
+            m.apps[a].listed_ids = move listed_ids
+            changed = true
+        }
+    }
+    m.apps[a].querying = false
+    if m.apps[a].again {
+        m.apps[a].again = false
+        m.query(pid)
+    }
+    changed
+}
+
+// ---- Switching to a window and acting on it.
+
+/// Bringing an app to the front doesn't tell it which of its windows gets the keyboard. That is done by the same message the
+/// system sends when a window is clicked: a 0xf8-byte record, first "down" (1) and then "up" (2).
+priv fn give_key_focus(psn: u64, id: u32) needs { Mac } {
+    let f = private_symbol(c"SLPSPostEventRecordTo")
+    if f == 0 { return }
+    for phase in 1u8..3 {
+        let b: Vec<u8> = Vec.filled(0xf8, 0)
+        b[0x04] = 0xf8
+        b[0x08] = phase
+        b[0x3a] = 0x10
+        for i in 0x20..0x30 { b[i] = 0xff }
+        for i in 0u64..4 { b[0x3c + i] = ((id >> (i * 8).to_u32()) & 0xff).to_u8() }
+        let p = psn
+        let _ = Mac.sls_post_event(f, mut p, b)
+    }
+}
+
+pub fn World.focus(mut m: World, id: u32) needs { Mac } {
+    let .Some(v) = m.window(id) else { return }
+    let pid = m.windows[v].pid
+    let .Some(a) = m.app(pid) else { return }
+    let app = m.apps[a].app
+    if Mac.is_hidden(app) { let _ = Mac.unhide(app) }
+    // Coming to the front doesn't go through the app: it works even if the app is busy.
+    let psn: u64 = 0
+    let f = private_symbol(c"_SLPSSetFrontProcessWithOptions")
+    if f != 0 && Mac.process_for_pid(pid, mut psn) == 0 {
+        let p = psn
+        let _ = Mac.sls_set_front(f, mut p, id, 0x200)
+        give_key_focus(psn, id)
+    } else { let _ = Mac.activate_with(app, 0) }
+    enqueue(m.apps[a], FOCUS, id, if m.windows[v].minimized { 1 } else { 0 }, m.windows[v].element, [])
+}
+
+/// 0 closes, 1 minimises or restores, 2 hides or shows the app, 3 quits it. Returns which app it belongs to.
+pub fn World.perform(mut m: World, id: u32, what: i64) -> i32 needs { Mac } {
+    let .Some(v) = m.window(id) else { return 0 }
+    let pid = m.windows[v].pid
+    let .Some(a) = m.app(pid) else { return 0 }
+    let app = m.apps[a].app
+    if what == 2 { let _ = if Mac.is_hidden(app) { Mac.unhide(app) } else { Mac.hide(app) } }
+    else if what == 3 { let _ = Mac.quit(app) }
+    else { enqueue(m.apps[a], if what == 1 { MINIMIZE } else { CLOSE }, id, if m.windows[v].minimized { 1 } else { 0 }, m.windows[v].element, []) }
+    pid
+}
+
+priv fn act(what: u64, pid: i32, id: u32, mini: bool, element: u64) needs { Mac } {
+    let w: Option<Ref> = if element != 0 { .Some(Ref { raw: element }) } else { .None }
+    if w.is_none() {
+        for x in app_windows(pid) ?? [] {
+            let n: u32 = 0
+            if Mac.ax_window_id(x, mut n) == 0 && n == id { w = .Some(x) }
+        }
+    }
+    let .Some(x) = w else { return }
+    let n = Mac.c_number()
+    if what == FOCUS {
+        if mini { let _ = Mac.ax_set(x, ns("AXMinimized"), Mac.number_bool(n, false)) }
+        let _ = Mac.ax_perform(x, ns("AXRaise"))
+        let _ = Mac.ax_set(x, ns("AXMain"), Mac.number_bool(n, true))
+    } else if what == MINIMIZE { let _ = Mac.ax_set(x, ns("AXMinimized"), Mac.number_bool(n, !mini)) }
+    else if attribute(x, "AXCloseButton") is .Some(b) { let _ = Mac.ax_perform(b, ns("AXPress")) }
+}
+
+// ---- Thumbnails: at the size they are seen, never full screen.
+
+/// Requests a window's thumbnail. It arrives as `Kind.Thumbnail`.
+pub fn World.request_capture(mut m: World, id: u32, force: bool, scale: f64) needs { Mac } {
+    if !m.thumbnails { return }
+    if !m.can_capture { m.can_capture = Mac.can_record_screen() }
+    if !m.can_capture { return }
+    let .Some(i) = m.window(id) else { return }
+    if m.windows[i].capturing || m.windows[i].minimized { return }
+    if m.windows[i].thumbnail.is_some() && m.windows[i].captured_at > 0.0 && (!force || ms() - m.windows[i].captured_at < 1000.0) { return }
+    if !m.pending.contains(id) { m.pending.push(id) }
+    m.dispatch(scale)
+}
+
+/// Gives work to the free ones, in queue order.
+pub fn World.dispatch(mut m: World, scale: f64) needs { Mac } {
+    if m.workers.is_empty() {
+        for _ in 0..3 {
+            m.workers.push(Mac.queue_create(c"bloodytab.thumbnails", 0))
+            m.busy.push(0)
+        }
+    }
+    for t in 0..m.workers.len() {
+        while m.busy[t] == 0 && !m.pending.is_empty() {
+            let id = m.pending[0]
+            let _ = try m.pending.remove(0)
+            // It may have been closed while waiting.
+            let .Some(i) = m.window(id) else { continue }
+            m.windows[i].capturing = true
+            m.busy[t] = id
+            // They travel together: the height in pixels and the identifier.
+            Mac.queue_async(m.workers[t], ((m.height * scale).to_u64() << 32) | id.to_u64(), Mac.capture_callback())
+        }
+    }
+}
+
+@c_fn("bt_capture")
+pub fn bt_capture(data: u64) {
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.end_pool(pool)
+        let id = (data & 0xFFFF_FFFF).to_u32()
+        let g = capture(id, (data >> 32).to_f64())
+        post(.Thumbnail, if g is .Some(x) { x.raw.to_i64() } else { 0 }, id.to_i64())
+    } }
+}
+
+priv fn capture(id: u32, height: f64) -> Option<Ref> needs { Mac } {
+    let (f, c) = (private_symbol(c"SLSHWCaptureWindowList"), private_symbol(c"SLSMainConnectionID"))
+    if f == 0 || c == 0 { return .None }
+    let n = id
+    // Uncropped and at nominal resolution.
+    let .Some(l) = Mac.sls_capture(f, Mac.sls_connection(c), mut n, 1, 0xA00) else { return .None }
+    defer Mac.release(l)
+    if Mac.count(l) == 0 { return .None }
+    let g = Mac.at(l, 0)
+    let (w, h) = (Mac.image_width(g).to_f64(), Mac.image_height(g).to_f64())
+    if w < 2.0 || h < 2.0 { return .None }
+    let k = std.num.min(1.0, std.num.min(height / h, height * 2.0 / w))
+    let (pw, ph) = (std.num.max((w * k).to_u64(), 1), std.num.max((h * k).to_u64(), 1))
+    // In the window's own colours: converting them was more than half of the work.
+    let cs = if Mac.image_color_space(g) is .Some(x) { Mac.retain(x) } else { Mac.color_space(ns("kCGColorSpaceSRGB")) }
+    defer Mac.release(cs)
+    let .Some(z) = Mac.bitmap_context(0, pw, ph, 8, 0, cs, 0x2002) else { return .None }
+    defer Mac.release(z)
+    Mac.ctx_quality(z, 2)
+    Mac.ctx_draw_image(z, Rect { x: 0.0, y: 0.0, w: pw.to_f64(), h: ph.to_f64() }, g)
+    Mac.ctx_image(z)
+}
+
+/// Changes whether there are thumbnails, and their height. Useless ones are dropped; other sizes serve until the new one arrives.
+pub fn World.apply_settings(mut m: World, a: Settings) needs { Mac } {
+    m.thumbnails = a.thumbnails
+    m.height = a.height().to_f64()
+    if !a.thumbnails { m.pending = [] }
+    for i in 0..m.windows.len() {
+        m.windows[i].captured_at = 0.0
+        if !a.thumbnails {
+            drop_ref(m.windows[i].thumbnail)
+            m.windows[i].thumbnail = .None
+        }
+    }
+}
+
+pub fn World.captured_count(m: World) -> u64 {
+    let n: u64 = 0
+    for v in m.windows { if v.thumbnail.is_some() { n += 1 } }
+    n
+}
+
+/// Whether there are no thumbnails left to make.
+pub fn World.is_idle(m: World) -> bool {
+    for o in m.busy { if o != 0 { return false } }
+    m.pending.is_empty()
+}
+
+/// Stores a freshly made thumbnail.
+pub fn World.store_thumbnail(mut m: World, thumbnail: i64, id: u32) -> bool needs { Mac } {
+    for t in 0..m.busy.len() {
+        if m.busy[t] == id {
+            m.busy[t] = 0
+            break
+        }
+    }
+    let fresh: Option<Ref> = if thumbnail != 0 { .Some(Ref { raw: thumbnail.to_u64() }) } else { .None }
+    let .Some(i) = m.window(id) else {
+        drop_ref(fresh)
+        return false
+    }
+    m.windows[i].capturing = false
+    // Requested before switching to icons only.
+    if !m.thumbnails {
+        drop_ref(fresh)
+        return false
+    }
+    if fresh.is_none() { return false }
+    drop_ref(m.windows[i].thumbnail)
+    m.windows[i].thumbnail = fresh
+    m.windows[i].captured_at = ms()
+    true
+}

@@ -1,0 +1,42 @@
+Mon Dec 28 19:16:22 CET 2026
+== BloodyTab with 52 windows
+bloodytab: 15 openings (0 failures) | first 134  median 72  p95 134  worst 134 ms
+bloodytab  cpu 912.1 ms  energy 1699.08 mJ  wakeups 62  in 21 s | memory 11.7 -> 15.7 MB (peak 17.1) | per opening: 60.8 ms cpu, 113.27 mJ
+per opening, outside the app: WindowServer 347.3 ms, replayd 91.3 ms of cpu
+7664 KB        0 B          0 B          7    Malloc Small
+1696 KB        0 B          0 B        157    CG Raster Data
+1385 KB        0 B          0 B        590    __DATA_DIRTY
+ 896 KB        0 B          0 B         55    CoreAnimation
+ 801 KB        0 B          0 B        662    __DATA
+ 784 KB        0 B          0 B         11    Malloc Metadata
+== AltTab with 52 windows
+AltTab: 15 openings (0 failures) | first 198  median 136  p95 198  worst 198 ms
+AltTab     cpu 1111.8 ms  energy 1695.13 mJ  wakeups 1533  in 22 s | memory 30.0 -> 57.5 MB (peak 57.8) | per opening: 74.1 ms cpu, 113.01 mJ
+per opening, outside the app: WindowServer 548.0 ms, replayd 102.0 ms of cpu
+  23 MB        0 B        11 MB         24    Malloc Small
+  12 MB        0 B          0 B         32    CoreAnimation
+  12 MB        0 B          0 B         30    CG Raster Data
+2191 KB        0 B          0 B        943    __DATA_DIRTY
+2095 KB      48 KB          0 B       1063    __DATA
+1248 KB        0 B          0 B         13    Malloc Metadata
+== AltTab with 52 windows
+AltTab: 15 openings (0 failures) | first 199  median 136  p95 199  worst 199 ms
+AltTab     cpu 1124.1 ms  energy 1672.74 mJ  wakeups 1545  in 22 s | memory 35.6 -> 59.0 MB (peak 61.7) | per opening: 74.9 ms cpu, 111.52 mJ
+per opening, outside the app: WindowServer 570.7 ms, replayd 101.3 ms of cpu
+  25 MB        0 B      7008 KB         24    Malloc Small
+  12 MB        0 B          0 B         32    CoreAnimation
+  12 MB        0 B          0 B         30    CG Raster Data
+2191 KB        0 B          0 B        943    __DATA_DIRTY
+2095 KB      48 KB          0 B       1063    __DATA
+1232 KB        0 B          0 B         13    Malloc Metadata
+== BloodyTab with 52 windows
+bloodytab: 15 openings (0 failures) | first 118  median 75  p95 118  worst 118 ms
+bloodytab  cpu 942.2 ms  energy 1269.24 mJ  wakeups 62  in 21 s | memory 11.8 -> 15.6 MB (peak 17.0) | per opening: 62.8 ms cpu, 84.62 mJ
+per opening, outside the app: WindowServer 393.3 ms, replayd 96.0 ms of cpu
+7552 KB        0 B          0 B          8    Malloc Small
+1696 KB        0 B          0 B        157    CG Raster Data
+1385 KB        0 B          0 B        590    __DATA_DIRTY
+ 896 KB        0 B          0 B         55    CoreAnimation
+ 801 KB        0 B          0 B        662    __DATA
+ 800 KB        0 B          0 B         11    Malloc Metadata
+./benchmarks/compare.sh: line 4: 64819 Terminated: 15          out/test_windows $extra

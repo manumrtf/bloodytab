@@ -1,0 +1,22 @@
+Mon Dec 28 19:18:51 CET 2026
+== AltTab with 52 windows
+AltTab: 100 openings (0 failures) | first 202  median 138  p95 151  worst 202 ms
+AltTab     cpu 6115.9 ms  energy 8350.50 mJ  wakeups 10323  in 139 s | memory 29.6 -> 56.5 MB (peak 60.6) | per opening: 61.2 ms cpu, 83.51 mJ
+per opening, outside the app: WindowServer 557.8 ms, replayd 100.9 ms of cpu
+  23 MB        0 B      5056 KB         21    Malloc Small
+  12 MB        0 B          0 B         32    CoreAnimation
+  12 MB        0 B          0 B         30    CG Raster Data
+2191 KB        0 B          0 B        943    __DATA_DIRTY
+2095 KB      48 KB          0 B       1063    __DATA
+1248 KB        0 B          0 B         13    Malloc Metadata
+== BloodyTab with 52 windows
+bloodytab: 100 openings (0 failures) | first 172  median 75  p95 88  worst 172 ms
+bloodytab  cpu 6005.5 ms  energy 7583.35 mJ  wakeups 400  in 132 s | memory 11.7 -> 16.3 MB (peak 17.4) | per opening: 60.1 ms cpu, 75.83 mJ
+per opening, outside the app: WindowServer 414.1 ms, replayd 96.2 ms of cpu
+8288 KB        0 B          0 B          9    Malloc Small
+1696 KB        0 B          0 B        157    CG Raster Data
+1385 KB        0 B          0 B        590    __DATA_DIRTY
+ 896 KB        0 B          0 B         55    CoreAnimation
+ 816 KB        0 B          0 B         11    Malloc Metadata
+ 801 KB        0 B          0 B        662    __DATA
+./benchmarks/compare.sh: line 4: 65228 Terminated: 15          out/test_windows $extra

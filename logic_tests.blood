@@ -1,0 +1,162 @@
+namespace bloodytab
+
+priv fn v(id: u32) -> WindowInfo { WindowInfo { id, pid: 1, w: 1440.0, h: 900.0, visible: true, category: 1, listed: true, normal: true } }
+priv fn ids(fs: Vec<WindowInfo>) -> Vec<u32> {
+    let s: Vec<u32> = []
+    for f in fs { s.push(f.id) }
+    s
+}
+priv fn several(n: u32) -> Vec<WindowInfo> {
+    let s: Vec<WindowInfo> = []
+    for i in 0..n { s.push(v(i + 1)) }
+    s
+}
+
+test "what counts as a window" {
+    assert is_switchable(v(1))
+    // Just opened, unclassified: shown if it belongs to a regular app and is the size of a window.
+    assert is_switchable(WindowInfo { category: 0, ..v(1) })
+    assert !is_switchable(WindowInfo { category: 0, normal: false, ..v(1) })
+    assert !is_switchable(WindowInfo { category: 0, w: 40.0, ..v(1) })
+    assert !is_switchable(WindowInfo { category: 2, ..v(1) })
+    // Minimised or hidden, yes; a background tab or a leftover, no.
+    assert is_switchable(WindowInfo { visible: false, ..v(1) })
+    assert !is_switchable(WindowInfo { visible: false, listed: false, ..v(1) })
+    assert !is_switchable(WindowInfo { visible: false, category: 0, ..v(1) })
+    // On another space the app doesn't list it, and it still counts.
+    assert is_switchable(WindowInfo { visible: false, listed: false, elsewhere: true, ..v(1) })
+    assert is_switchable(WindowInfo { visible: false, listed: false, elsewhere: true, category: 0, ..v(1) })
+    // Chrome's toolbar in full screen.
+    assert !is_switchable(WindowInfo { visible: false, listed: false, elsewhere: true, category: 0, h: 115.0, ..v(1) })
+}
+
+test "order of use" {
+    assert merge_recent([], [3, 1, 2]) == [3, 1, 2]
+    assert merge_recent([1, 2, 3], []) == [1, 2, 3]
+    // Going from 1 to 3.
+    assert merge_recent([1, 2, 3], [3, 1, 2]) == [3, 1, 2]
+    // Window 9 isn't visible: it keeps its place relative to the others.
+    assert merge_recent([1, 9, 2], [2, 1]) == [2, 1, 9]
+    assert merge_recent([9, 1], [1]) == [1, 9]
+    // A new one that isn't frontmost joins at the end.
+    assert merge_recent([1, 9], [1, 5]) == [1, 9, 5]
+    assert ids(sort_by_use([v(1), v(2), WindowInfo { category: 2, ..v(3) }], [3, 2, 1])) == [2, 1]
+}
+
+test "front to back" {
+    assert ids(stack_order([v(1), v(2), v(3), v(4)], [3, 9, 1])) == [3, 1, 2, 4]
+    assert ids(stack_order([v(1), v(2)], [])) == [1, 2]
+}
+
+test "the grid fits and nothing overlaps" {
+    for n in [1u32, 2, 7, 22, 60] {
+        let r = layout(several(n), 1200.0, 740.0)
+        assert r.boxes.len() == n.to_u64() && r.w <= 1200.0 && r.h <= 740.0
+        for i in 0..r.boxes.len() {
+            let a = r.boxes[i]
+            assert a.x >= 0.0 && a.x + a.w <= r.w && a.y + a.h <= r.h
+            for j in i + 1..r.boxes.len() {
+                let b = r.boxes[j]
+                assert a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+            }
+            assert box_at(r.boxes, a.x + 1.0, a.y + 1.0) == .Some(i)
+        }
+        assert box_at(r.boxes, 1.0, 1.0) == .None
+    }
+    assert layout([], 1200.0, 740.0).boxes.is_empty()
+}
+
+test "moving the selection" {
+    assert step(0, 3, false, false) == 1 && step(2, 3, false, false) == 0 && step(2, 3, false, true) == 2
+    assert step(0, 3, true, false) == 2 && step(0, 3, true, true) == 0 && step(0, 0, false, false) == 0
+    let r = layout(several(12), 1200.0, 740.0)
+    let below = neighbor(r.boxes, 0, true)
+    assert r.boxes[below].y > r.boxes[0].y && neighbor(r.boxes, below, false) == 0
+    assert neighbor(r.boxes, 0, false) == 0 && neighbor(r.boxes, 11, true) == 11
+}
+
+test "what is selected on opening" {
+    assert first_selection(several(3), 1, false) == 1 && first_selection(several(3), 1, true) == 2
+    // The front app has no windows.
+    assert first_selection(several(3), 7, false) == 0
+    assert first_selection(several(1), 1, false) == 0 && first_selection([], 1, false) == 0
+    // The first one is minimised.
+    assert first_selection([WindowInfo { visible: false, ..v(1) }, v(2)], 1, false) == 0
+}
+
+test "the list changes with the panel open" {
+    let l = refresh([v(3), v(1), v(2)], [v(1), v(2), v(4), v(3)])
+    assert ids(l) == [3, 1, 2, 4]
+    assert ids(refresh([v(3), v(1)], [v(1)])) == [1]
+    assert follow(l, 1, 0) == 1 && follow([v(1)], 9, 5) == 0 && follow([], 9, 5) == 0
+}
+
+test "keys" {
+    let cmd: u64 = 0x10_0000
+    let shift: u64 = 0x2_0000
+    assert decide(10, 48, cmd, false, false) == .Send { kind: .Tab, a: 0, active: true }
+    assert decide(10, 48, cmd, true, true) == .Send { kind: .Tab, a: 1, active: true }
+    assert decide(10, 48, cmd | shift, false, false) == .Send { kind: .TabBack, a: 0, active: true }
+    // Neither plain Tab nor ⌃⌘Tab is ours.
+    assert decide(10, 48, 0, false, false) == .Pass && decide(10, 48, cmd | 0x4_0000, false, false) == .Pass
+    // With the panel closed, ⌘W and ⌘Q reach their app; with it open, no key gets through.
+    assert decide(10, 13, cmd, false, false) == .Pass && decide(10, 12, cmd, false, false) == .Pass
+    assert decide(10, 13, cmd, false, true) == .Send { kind: .Action, a: 0, active: true }
+    assert decide(10, 13, cmd, true, true) == .Swallow && decide(10, 0, cmd, false, true) == .Swallow
+    assert decide(10, 53, cmd, false, true) == .Send { kind: .Cancel, a: 0, active: false }
+    // Releasing ⌘ picks a window, once only.
+    assert decide(12, 55, 0, false, true) == .Send { kind: .Release, a: 0, active: false }
+    assert decide(12, 55, 0, false, false) == .Pass && decide(12, 56, cmd | shift, false, true) == .Pass
+}
+
+test "the first row is at the top" {
+    let m = from_top(500.0, 10.0, 16.0, 200.0, 100.0)
+    assert m.x == 10.0 && m.y == 384.0 && m.w == 200.0 && m.h == 100.0
+}
+
+test "the selected one is captured first" {
+    assert prioritize([1, 2, 3], 3) == [3, 1, 2]
+    assert prioritize([1, 2, 3], 1) == [1, 2, 3]
+    // One that wasn't waiting, because it is already done, doesn't join again.
+    assert prioritize([1, 2], 9) == [1, 2]
+}
+
+test "settings" {
+    let a = Settings {}
+    let fs: Vec<WindowInfo> = [v(1), WindowInfo { visible: false, ..v(2) }, WindowInfo { visible: false, elsewhere: true, ..v(3) }]
+    assert ids(a.choose(fs)) == [1, 2, 3]
+    assert ids(a.updated(3, 0).choose(fs)) == [1, 3] && ids(a.updated(4, 0).choose(fs)) == [1, 2]
+    assert ids(a.updated(3, 0).updated(4, 0).choose(fs)) == [1] && a.updated(3, 0).updated(3, 1) == a
+    assert a.updated(0, 1).alt && !a.updated(1, 1).thumbnails && a.updated(2, 9).size == 2 && a.updated(7, 1) == a
+    // The sizes make a visible difference and nothing overflows, with thumbnails and with icons.
+    for thumbnails in [0i64, 1] {
+        let before: f32 = 0.0
+        let largest: f32 = 0.0
+        for t in [0i64, 1, 2] {
+            let q = a.updated(1, thumbnails).updated(2, t)
+            assert layout(several(3), 1200.0, 740.0, q).h > before
+            before = layout(several(3), 1200.0, 740.0, q).h
+            // With many windows too, when the screen is the limit.
+            let r = layout(several(21), 1440.0 * q.fraction(), 860.0 * q.fraction(), q)
+            assert r.w <= 1440.0 * q.fraction() && r.h <= 860.0 * q.fraction() && r.boxes[0].h > largest
+            largest = r.boxes[0].h
+        }
+    }
+}
+
+test "with ⌥Tab" {
+    let (cmd, alt) = (0x10_0000u64, 0x8_0000u64)
+    assert decide(10, 48, alt, false, false, true) == .Send { kind: .Tab, a: 0, active: true }
+    assert decide(10, 48, alt | 0x2_0000, false, true, true) == .Send { kind: .TabBack, a: 0, active: true }
+    // ⌘Tab goes back to the system, and the other way round.
+    assert decide(10, 48, cmd, false, false, true) == .Pass && decide(10, 48, alt, false, false, false) == .Pass
+    assert decide(10, 48, alt | cmd, false, false, true) == .Pass
+    assert decide(12, 58, 0, false, true, true) == .Send { kind: .Release, a: 0, active: false }
+    assert decide(12, 58, alt, false, true, true) == .Pass
+}
+
+test "language" {
+    assert is_spanish("es") && is_spanish("es-ES") && is_spanish("es-419") && is_spanish("es_MX")
+    // Anything else gets English, Estonian included.
+    assert !is_spanish("en-US") && !is_spanish("est") && !is_spanish("et") && !is_spanish("pt-BR") && !is_spanish("")
+}

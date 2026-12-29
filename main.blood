@@ -1,0 +1,304 @@
+/// The loop: waits for a notice, decides and goes back to sleep. Without notices it does nothing.
+namespace bloodytab
+
+/// A tap shorter than this switches window without the panel ever being seen.
+const SHOW_DELAY_MS: f64 = 60.0
+
+@derive(Copy, Eq)
+pub enum Timer { Reveal, Refresh(i32), WarmUp, Permission }
+
+pub struct State {
+    pub m: World = World {}
+    pub p: Panel
+    pub observer: Ref
+    pub prefs: Settings = Settings {}
+    pub window: Option<Welcome> = .None
+    /// Whether the user has already been taken to each system setting: Accessibility and screen recording.
+    pub asked_ax: bool = false
+    pub asked_screen: bool = false
+    pub tap: Option<Tap> = .None
+    pub recent: Vec<u32> = []
+    pub items: Vec<WindowInfo> = []
+    pub boxes: Vec<Box> = []
+    pub sel: u64 = 0
+    pub is_open: bool = false
+    pub shown: bool = false
+    /// What has to be done later, and when.
+    pub timers: Vec<(f64, Timer)> = []
+    pub verbose: bool = false
+    pub done: bool = false
+    pub since: f64 = 0.0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac } {
+        let s = start(std.os.args().contains("--verbose"))
+        s.request_permissions()
+        while !s.done { tick(mut s) }
+        0
+    } }
+}
+
+pub fn start(verbose: bool) -> State needs { Mac } {
+    let pool = Mac.pool()
+    defer Mac.end_pool(pool)
+    let app = Mac.shared_app(Mac.c_app())
+    let _ = Mac.set_activation_policy(app, 1)
+    let observer = create_observer()
+    Mac.set_delegate(app, observer)
+    Mac.finish_launching(app)
+    let s = State { p: Panel.create(), observer, verbose }
+    s.prefs = load_settings()
+    s.m.apply_settings(s.prefs)
+    s
+}
+
+/// Starts listening to the keyboard. If a permission is missing, the app's window explains it, not the system.
+priv fn State.request_permissions(mut s: State) needs { Mac } {
+    let pool = Mac.pool()
+    defer Mac.end_pool(pool)
+    s.tap = open_tap(s.prefs.alt)
+    if s.tap.is_some() { s.discover() }
+    if s.missing_permission() { s.open_welcome() }
+}
+
+/// Whether a needed permission is missing: icons only doesn't require recording the screen.
+priv fn State.missing_permission(s: State) -> bool needs { Mac } { s.tap.is_none() || (s.prefs.thumbnails && !Mac.can_record_screen()) }
+
+/// Shows the permissions and settings window, and keeps it up to date while anything is missing.
+priv fn State.open_welcome(mut s: State) needs { Mac } {
+    let v = s.window ?? Welcome.create(s.observer)
+    s.window = .Some(v)
+    s.sync_welcome()
+    v.show()
+    s.timers.retain { p => p.1 != Timer.Permission }
+    s.after(1000.0, .Permission)
+}
+
+priv fn State.sync_welcome(s: State) needs { Mac } { if s.window is .Some(v) { v.render(Mac.ax_trusted(), Mac.can_record_screen(), s.asked_ax, s.asked_screen, s.prefs) } }
+
+/// The app isn't listed in Settings until macOS's own prompt is answered. So the first time only the prompt appears, and
+/// it already leads to Settings: opening them at the same time would cover it. A second press means going to the list.
+priv fn State.grant(mut s: State, ax: bool) needs { Mac } {
+    let asked = if ax { s.asked_ax } else { s.asked_screen }
+    if asked { open_privacy_settings(if ax { "Privacy_Accessibility" } else { "Privacy_ScreenCapture" }) }
+    else if ax { let _ = Mac.ax_request(Mac.dict_of(Mac.c_dictionary(), Mac.number_bool(Mac.c_number(), true), ns("AXTrustedCheckOptionPrompt"))) }
+    else { let _ = Mac.request_screen_access() }
+    if ax { s.asked_ax = true } else { s.asked_screen = true }
+    s.sync_welcome()
+}
+
+/// Asks every app once and gets the first thumbnails ready.
+pub fn State.discover(mut s: State) needs { Mac } {
+    let l = Mac.running_apps(Mac.shared_workspace(Mac.c_workspace()))
+    let _ = s.survey()
+    for i in 0..Mac.count(l) { s.m.query(Mac.pid(Mac.at(l, i))) }
+    s.after(1500.0, .WarmUp)
+}
+
+pub fn State.after(mut s: State, delay: f64, move what: Timer) needs { Mac } { s.timers.push((ms() + delay, what)) }
+
+/// A notice, or a deadline that is due. Sleeps until whichever comes first.
+pub fn tick(mut s: State) needs { Mac, std.sys.Stdio } {
+    let pool = Mac.pool()
+    defer Mac.end_pool(pool)
+    let now = ms()
+    let soonest: Option<f64> = .None
+    let i: u64 = 0
+    while i < s.timers.len() {
+        let (due, what) = s.timers[i]
+        if due <= now {
+            let _ = try s.timers.remove(i)
+            s.fire(what)
+            return
+        }
+        soonest = .Some(std.num.min(soonest ?? due, due))
+        i += 1
+    }
+    let until = if soonest is .Some(t) { Mac.date_after(Mac.c_date(), (t - now) / 1000.0) } else { Mac.distant_future(Mac.c_date()) }
+    let app = Mac.shared_app(Mac.c_app())
+    let .Some(e) = Mac.next_event(app, std.u64.MAX, until, ns("kCFRunLoopDefaultMode"), true) else { return }
+    if message_from(e) is .Some(a) {
+        s.on_message(a)
+        return
+    }
+    // The mouse over the panel: 5 is a move, 2 is the button being released.
+    let t = Mac.event_type(e)
+    if (t == 5 || t == 2) && s.shown && Mac.window_number(e) == Mac.window_number(s.p.window) {
+        let p = Mac.event_location(e)
+        let y = Mac.bounds(s.p.view).h - p.y
+        s.on_message(Message { kind: if t == 5 { Kind.Hover } else { Kind.Click }, x: p.x.to_f32(), y: y.to_f32() })
+    }
+    Mac.send_event(app, e)
+}
+
+/// Checks which windows there are and updates the order of use.
+priv fn State.survey(mut s: State) -> Vec<WindowInfo> needs { Mac } {
+    let fs = s.m.scan()
+    let visible_ids: Vec<u32> = []
+    let all: Vec<u32> = []
+    for f in fs {
+        if f.visible && is_switchable(f) { visible_ids.push(f.id) }
+        all.push(f.id)
+    }
+    let recent: Vec<u32> = []
+    for id in merge_recent(s.recent, visible_ids) { if all.contains(id) { recent.push(id) } }
+    // Those not visible and not known before go last.
+    for id in all { if !recent.contains(id) { recent.push(id) } }
+    s.recent = move recent
+    s.prefs.choose(sort_by_use(fs, s.recent))
+}
+
+priv fn State.render(mut s: State) needs { Mac } {
+    let r = layout(s.items, s.p.area.w.to_f32() * s.prefs.fraction(), s.p.area.h.to_f32() * s.prefs.fraction(), s.prefs)
+    s.p.render(mut s.m, s.items, r, s.sel)
+    s.boxes = r.boxes.clone()
+}
+
+priv fn State.close(mut s: State) needs { Mac } {
+    s.is_open = false
+    s.shown = false
+    s.timers.retain { p => p.1 != Timer.Reveal }
+    s.p.hide()
+    // Nobody is looking at them any more: only the ones halfway through are finished.
+    s.m.pending = []
+}
+
+priv fn State.select(mut s: State, sel: u64) needs { Mac } {
+    if sel == s.sel { return }
+    s.sel = sel
+    s.p.highlight_at(s.boxes, sel)
+    if sel < s.items.len() { s.m.pending = prioritize(s.m.pending, s.items[sel].id) }
+}
+
+priv fn State.choose(mut s: State) needs { Mac } {
+    s.close()
+    if s.sel < s.items.len() { s.m.focus(s.items[s.sel].id) }
+}
+
+/// Something has changed while the panel is open.
+priv fn State.refresh(mut s: State) needs { Mac } {
+    if !s.is_open { return }
+    let id: u32 = if s.sel < s.items.len() { s.items[s.sel].id } else { 0 }
+    let now = s.survey()
+    s.items = refresh(s.items, now)
+    s.sel = follow(s.items, id, s.sel)
+    s.render()
+    if s.shown { for f in s.items { s.m.request_capture(f.id, false, s.p.scale) } }
+}
+
+priv fn State.fire(mut s: State, what: Timer) needs { Mac, std.sys.Stdio } {
+    match what {
+        .Reveal => {
+            if !s.is_open || s.shown { return }
+            s.shown = true
+            s.p.show()
+            if s.verbose { std.sys.Stdio.eprintln("shown: ${(ms() - s.since).to_u64()} ms after the key, ${s.items.len()} windows") }
+            // It is shown first; then the thumbnails are refreshed, starting with the selected one.
+            if s.sel < s.items.len() { s.m.request_capture(s.items[s.sel].id, s.items[s.sel].visible, s.p.scale) }
+            for f in s.items { s.m.request_capture(f.id, f.visible, s.p.scale) }
+        }
+        .Refresh(pid) => {
+            s.m.query(pid)
+            s.refresh()
+        }
+        .WarmUp => for f in s.survey() { s.m.request_capture(f.id, false, s.p.scale) }
+        .Permission => {
+            if s.tap.is_none() {
+                s.tap = open_tap(s.prefs.alt)
+                if s.tap.is_some() { s.discover() }
+            }
+            s.sync_welcome()
+            let window_open = if s.window is .Some(v) { Mac.is_visible(v.window) } else { false }
+            let missing_permission = s.missing_permission()
+            if s.tap.is_none() || (missing_permission && window_open) { s.after(1000.0, .Permission) }
+            // The last permission has just been granted: the window comes back in front of Settings to say so.
+            else if window_open && (s.asked_ax || s.asked_screen) { if s.window is .Some(v) { v.show() } }
+        }
+    }
+}
+
+pub fn State.on_message(mut s: State, a: Message) needs { Mac, std.sys.Stdio } {
+    match a.kind {
+        .Tab | .TabBack => {
+            let backward = a.kind == .TabBack
+            if s.is_open {
+                s.select(step(s.sel, s.items.len(), backward, a.a == 1))
+                return
+            }
+            s.since = a.b.to_f64() / 1000.0
+            s.p.choose_screen()
+            s.items = s.survey()
+            let front: i32 = if Mac.frontmost_app(Mac.shared_workspace(Mac.c_workspace())) is .Some(x) { Mac.pid(x) } else { 0 }
+            s.sel = first_selection(s.items, front, backward)
+            s.is_open = true
+            s.render()
+            s.timers.push((s.since + SHOW_DELAY_MS, .Reveal))
+        }
+        .Focus => {
+            s.m.query(a.a.to_i32())
+            if !s.is_open { let _ = s.survey() }
+        }
+        .SpaceChanged => if !s.is_open { let _ = s.survey() }
+        .AppQuit => {
+            s.m.forget_app(a.a.to_i32())
+            s.refresh()
+        }
+        .Learned => if s.m.learn(a.a.to_u64()) { s.refresh() }
+        .Thumbnail => {
+            let id = a.b.to_u32()
+            if s.m.store_thumbnail(a.a, id) && s.is_open { s.p.redraw(s.m, id) }
+            s.m.dispatch(s.p.scale)
+            if s.verbose && s.is_open && s.m.is_idle() {
+                std.sys.Stdio.eprintln("thumbnails done: ${(ms() - s.since).to_u64()} ms after the key, ${s.m.captured_count()} captured of ${s.items.len()}")
+            }
+        }
+        .Reopen => s.open_welcome()
+        .LoginItem => {
+            set_login_item(a.a == 1)
+            s.sync_welcome()
+        }
+        .SettingChanged => {
+            save_setting(a.a, a.b)
+            let before = s.prefs
+            s.prefs = s.prefs.updated(a.a, a.b)
+            if s.prefs.thumbnails != before.thumbnails || s.prefs.size != before.size {
+                s.m.apply_settings(s.prefs)
+                s.after(100.0, .WarmUp)
+            }
+            if s.tap is .Some(g) { g.set_alt(s.prefs.alt) }
+            // Switching to thumbnails may require a permission that is missing.
+            if s.missing_permission() {
+                s.timers.retain { p => p.1 != Timer.Permission }
+                s.after(1000.0, .Permission)
+            }
+            s.sync_welcome()
+        }
+        .GrantAccessibility => s.grant(true)
+        .GrantScreen => s.grant(false)
+        _ => if s.is_open { s.command(a) }
+    }
+}
+
+/// Things that only make sense with the panel open.
+priv fn State.command(mut s: State, a: Message) needs { Mac } {
+    match a.kind {
+        .Release => s.choose()
+        .Cancel => s.close()
+        .Arrow => {
+            let n = s.items.len()
+            s.select(if a.a == 0 { step(s.sel, n, true, false) } else if a.a == 1 { step(s.sel, n, false, false) } else { neighbor(s.boxes, s.sel, a.a == 3) })
+        }
+        .Hover => if box_at(s.boxes, a.x, a.y) is .Some(i) { s.select(i) }
+        .Click => if box_at(s.boxes, a.x, a.y) is .Some(i) {
+            s.sel = i
+            if s.tap is .Some(g) { g.release() }
+            s.choose()
+        }
+        .Action => if s.sel < s.items.len() {
+            let pid = s.m.perform(s.items[s.sel].id, a.a)
+            for t in [120.0f64, 480.0, 1080.0] { s.after(t, .Refresh(pid)) }
+        }
+        _ => {}
+    }
+}

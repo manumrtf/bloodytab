@@ -1,0 +1,108 @@
+/// The keyboard, on its own thread: even if everything else gets stuck, the keys don't.
+namespace bloodytab
+
+const CMD: u64 = 0x10_0000
+const SHIFT: u64 = 0x2_0000
+const ALT: u64 = 0x8_0000
+const CTRL: u64 = 0x4_0000
+
+/// What that thread remembers, in four slots: the tap, whether the panel owns the keyboard, whether the thread has ended and
+/// whether the shortcut uses ⌥ instead of ⌘.
+/// The main thread also touches the second and the fourth; they are standalone numbers and nobody depends on the order.
+@derive(Copy)
+pub struct Tap { priv slots: u64 }
+pub fn Tap.release(g: Tap) needs { Mac } { write_slot(g.slots, 1, 0) }
+pub fn Tap.set_alt(g: Tap, on: bool) needs { Mac } { write_slot(g.slots, 3, if on { 1 } else { 0 }) }
+
+priv fn main_modifier(alt: bool) -> u64 { if alt { ALT } else { CMD } }
+
+@derive(Copy, Eq, Show)
+pub enum Verdict { Pass, Swallow, Send { kind: Kind, a: i64, active: bool } }
+
+/// What to do with a key. `kind`: 10 is down, 11 is up, 12 is a change of modifiers.
+pub fn decide(kind: u32, key: i64, flags: u64, repeated: bool, active: bool, alt: bool = false) -> Verdict {
+    let cmd = flags & main_modifier(alt) != 0
+    if kind == 12 { return if active && !cmd { .Send { kind: .Release, a: 0, active: false } } else { .Pass } }
+    if kind == 11 { return if active { .Swallow } else { .Pass } }
+    if key == 48 && cmd && flags & (CTRL | main_modifier(!alt)) == 0 {
+        return .Send { kind: if flags & SHIFT != 0 { Kind.TabBack } else { Kind.Tab }, a: if repeated { 1 } else { 0 }, active: true }
+    }
+    if !active { return .Pass }
+    match key {
+        53 => .Send { kind: .Cancel, a: 0, active: false }
+        36 => .Send { kind: .Release, a: 0, active: false }
+        76 => .Send { kind: .Release, a: 0, active: false }
+        123 => .Send { kind: .Arrow, a: 0, active: true }
+        124 => .Send { kind: .Arrow, a: 1, active: true }
+        126 => .Send { kind: .Arrow, a: 2, active: true }
+        125 => .Send { kind: .Arrow, a: 3, active: true }
+        // W closes, M minimises, H hides, Q quits. They don't repeat when held: they would close one window after another.
+        13 => if repeated { .Swallow } else { .Send { kind: .Action, a: 0, active: true } }
+        46 => if repeated { .Swallow } else { .Send { kind: .Action, a: 1, active: true } }
+        4 => if repeated { .Swallow } else { .Send { kind: .Action, a: 2, active: true } }
+        12 => if repeated { .Swallow } else { .Send { kind: .Action, a: 3, active: true } }
+        _ => .Swallow
+    }
+}
+
+@c_fn("bt_key")
+pub fn bt_key(_proxy: u64, kind: u32, e: Ref, slots: u64) -> Option<Ref> {
+    provide { std.Unsafe } { provide { Mac } {
+        let p = Mac.pool()
+        defer Mac.end_pool(p)
+        let active = read_slot(slots, 1) == 1
+        let alt = read_slot(slots, 3) == 1
+        if kind >= 0xFFFF_FFFE {
+            // The system disables it if something is slow; it is re-enabled, and if the key was released meanwhile, it counts as released.
+            Mac.tap_enable(Ref { raw: read_slot(slots, 0) }, true)
+            if active && Mac.current_flags(0) & main_modifier(alt) == 0 {
+                write_slot(slots, 1, 0)
+                post(.Release, 0, 0)
+            }
+            return .Some(e)
+        }
+        match decide(kind, Mac.event_field(e, 9), Mac.event_flags(e), Mac.event_field(e, 8) != 0, active, alt) {
+            .Pass => .Some(e)
+            .Swallow => .None
+            .Send { kind: t, a, active: next } => {
+                write_slot(slots, 1, if next { 1 } else { 0 })
+                post(t, a, (ms() * 1000.0).to_i64())
+                if kind == 12 { .Some(e) } else { .None }
+            }
+        }
+    } }
+}
+
+@c_fn("bt_key_thread")
+pub fn bt_key_thread(slots: u64) -> u64 {
+    provide { std.Unsafe } { provide { Mac } {
+        let _ = Mac.set_priority(0x21, 0)
+        let g = Ref { raw: read_slot(slots, 0) }
+        // The default mode is looked up by name. "Common modes" won't do: macOS compares the object, not the text, and the
+        // thread would be left with nothing to listen to.
+        Mac.run_loop_add(Mac.run_loop(), Mac.port_source(0, g, 0), ns("kCFRunLoopDefaultMode"))
+        Mac.tap_enable(g, true)
+        Mac.run_loop_run()
+        // This should never be reached.
+        write_slot(slots, 2, 1)
+        0
+    } }
+}
+
+/// Whether the system has it enabled and someone is listening to it.
+pub fn Tap.valid(g: Tap) -> bool needs { Mac } { Mac.tap_enabled(Ref { raw: read_slot(g.slots, 0) }) && read_slot(g.slots, 2) == 0 }
+
+/// It goes ahead of everyone listening to the keyboard. It needs the Accessibility permission.
+pub fn open_tap(alt: bool) -> Option<Tap> needs { Mac } {
+    if !Mac.ax_trusted() { return .None }
+    let slots = Mac.calloc(4, 8)
+    let .Some(g) = Mac.tap_create(0, 0, 0, 0x1C00, Mac.key_callback(), slots) else {
+        Mac.free(slots)
+        return .None
+    }
+    write_slot(slots, 0, g.raw)
+    write_slot(slots, 3, if alt { 1 } else { 0 })
+    let h: u64 = 0
+    let _ = Mac.thread_create(mut h, 0, Mac.thread_callback(), slots)
+    .Some(Tap { slots })
+}

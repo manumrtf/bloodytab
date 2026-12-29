@@ -1,0 +1,252 @@
+/// Which windows are shown, in what order and where. It never touches macOS, so all of it can be tested.
+namespace bloodytab
+
+/// A window as the system describes it.
+@derive(Copy)
+pub struct WindowInfo {
+    pub id: u32 = 0
+    pub pid: i32 = 0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Whether it is on screen right now.
+    pub visible: bool = false
+    /// 0 unclassified, 1 a real window, 2 something else.
+    pub category: u32 = 0
+    /// Whether its app claims it on this space (minimised or hidden ones too).
+    pub listed: bool = false
+    /// Whether it lives on another space.
+    pub elsewhere: bool = false
+    /// Whether it belongs to a regular app, the kind that shows up in the Dock.
+    pub normal: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Box { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub struct Grid { pub boxes: Vec<Box>, pub w: f32, pub h: f32 }
+
+pub const MARGIN: f32 = 16.0
+pub const GAP: f32 = 6.0
+/// Height of the line with the icon and the title.
+pub const HEADER: f32 = 28.0
+/// The padding around the thumbnail inside its box.
+pub const PADDING: f32 = 8.0
+const MIN_HEIGHT: f32 = 48.0
+
+/// What can be changed. Defaults: ⌘Tab, medium thumbnails and every window.
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    /// With ⌥ instead of ⌘.
+    pub alt: bool = false
+    /// Thumbnails; otherwise icons only, and no need to record the screen.
+    pub thumbnails: bool = true
+    /// 0 small, 1 medium, 2 large.
+    pub size: u32 = 1
+    pub minimized: bool = true
+    pub other_spaces: bool = true
+}
+
+/// The height each window is drawn at, if they all fit.
+pub fn Settings.height(a: Settings) -> f32 {
+    if a.thumbnails { if a.size == 0 { 105.0 } else if a.size == 1 { 150.0 } else { 215.0 } }
+    else if a.size == 0 { 60.0 } else if a.size == 1 { 84.0 } else { 116.0 }
+}
+
+/// How much of the screen the panel may take up. With many windows, this is what really decides the size.
+pub fn Settings.fraction(a: Settings) -> f32 { if a.size == 0 { 0.62 } else if a.size == 1 { 0.86 } else { 0.97 } }
+
+/// A control in the settings window has changed: which one, and to what.
+pub fn Settings.updated(a: Settings, which: i64, value: i64) -> Settings {
+    match which {
+        0 => Settings { alt: value == 1, ..a }
+        1 => Settings { thumbnails: value == 0, ..a }
+        2 => Settings { size: std.num.clamp(value, 0, 2).to_u32(), ..a }
+        3 => Settings { minimized: value == 1, ..a }
+        4 => Settings { other_spaces: value == 1, ..a }
+        _ => a
+    }
+}
+
+/// The ones the user wants to see. Those on screen always show up.
+pub fn Settings.choose(a: Settings, fs: Vec<WindowInfo>) -> Vec<WindowInfo> {
+    let out: Vec<WindowInfo> = []
+    for f in fs { if f.visible || (if f.elsewhere { a.other_spaces } else { a.minimized }) { out.push(f) } }
+    out
+}
+
+/// Whether the window deserves to be shown. Unclassified ones are shown if they look right: opening waits for nobody.
+pub fn is_switchable(f: WindowInfo) -> bool {
+    if f.category == 2 { return false }
+    let looks_right = f.normal && f.w >= 100.0 && f.h >= 80.0
+    let valid = f.category == 1 || looks_right
+    // Off screen and on this space: minimised or hidden if its app recognises it; if not, a tab or a leftover.
+    if !f.visible && !f.elsewhere { return f.category == 1 && f.listed }
+    // On another space and not named by its app: only if it can't be a toolbar or an ornament.
+    if f.elsewhere && f.category == 0 { return looks_right && f.w >= 300.0 && f.h >= 200.0 }
+    valid
+}
+
+/// Puts the on-screen ones first, in stacking order; the rest follow, as they were.
+pub fn stack_order(fs: Vec<WindowInfo>, stack: Vec<u32>) -> Vec<WindowInfo> {
+    let out: Vec<WindowInfo> = []
+    for id in stack { for f in fs { if f.id == id { out.push(f) } } }
+    for f in fs { if !stack.contains(f.id) { out.push(f) } }
+    out
+}
+
+/// Merges the remembered order of use with what is on screen now, front to back.
+/// The frontmost becomes the first; the other visible ones are reordered among themselves without moving those not visible.
+pub fn merge_recent(recent: Vec<u32>, visible_ids: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if visible_ids.is_empty() { return recent.clone() }
+    out.push(visible_ids[0])
+    let next: u64 = 1
+    for id in recent {
+        if id == visible_ids[0] { continue }
+        if visible_ids.contains(id) {
+            if next < visible_ids.len() {
+                out.push(visible_ids[next])
+                next += 1
+            }
+        } else { out.push(id) }
+    }
+    while next < visible_ids.len() {
+        out.push(visible_ids[next])
+        next += 1
+    }
+    out
+}
+
+/// The ones that count, in order of use.
+pub fn sort_by_use(infos: Vec<WindowInfo>, recent: Vec<u32>) -> Vec<WindowInfo> {
+    let out: Vec<WindowInfo> = []
+    for id in recent {
+        for f in infos { if f.id == id && is_switchable(f) { out.push(f) } }
+    }
+    out
+}
+
+priv fn width(f: WindowInfo, height: f32, thumbnails: bool) -> f32 {
+    // With icons only, all the same size and with room for the title.
+    if !thumbnails { return height * 1.2 + 60.0 }
+    let p: f32 = if f.w > 0.0 && f.h > 0.0 { f.w / f.h } else { 1.6 }
+    std.num.clamp(height * p, height * 0.75, height * 2.0) + PADDING * 2.0
+}
+
+/// Centred rows, with the thumbnails as large as will fit.
+pub fn layout(fs: Vec<WindowInfo>, max_w: f32, max_h: f32, a: Settings = Settings {}) -> Grid {
+    let height = a.height()
+    loop {
+        let r = rows(fs, height, max_w, a.thumbnails)
+        if r.h <= max_h || height <= MIN_HEIGHT { return r }
+        height -= 6.0
+    }
+}
+
+priv fn rows(fs: Vec<WindowInfo>, height: f32, max_w: f32, thumbnails: bool) -> Grid {
+    let boxes: Vec<Box> = []
+    let box_h = height + HEADER + PADDING
+    let usable = max_w - MARGIN * 2.0
+    let (x, y, widest) = (0.0f32, 0.0f32, 0.0f32)
+    for f in fs {
+        let w = std.num.min(width(f, height, thumbnails), usable)
+        if x > 0.0 && x + w > usable {
+            x = 0.0
+            y += box_h + GAP
+        }
+        boxes.push(Box { x, y, w, h: box_h })
+        x += w + GAP
+        widest = std.num.max(widest, x - GAP)
+    }
+    // Each row, centred.
+    let i: u64 = 0
+    while i < boxes.len() {
+        let j = i
+        while j + 1 < boxes.len() && boxes[j + 1].y == boxes[i].y { j += 1 }
+        let dx = (widest - (boxes[j].x + boxes[j].w)) / 2.0 + MARGIN
+        for k in i..j + 1 {
+            let c = boxes[k]
+            boxes[k] = Box { x: c.x + dx, y: c.y + MARGIN, w: c.w, h: c.h }
+        }
+        i = j + 1
+    }
+    Grid { boxes, w: widest + MARGIN * 2.0, h: y + box_h + MARGIN * 2.0 }
+}
+
+pub fn box_at(boxes: Vec<Box>, x: f32, y: f32) -> Option<u64> {
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h { return .Some(i) }
+    }
+    .None
+}
+
+/// Tab and the left and right arrows wrap around; while the key is held down they stop at the end.
+pub fn step(sel: u64, n: u64, backward: bool, repeated: bool) -> u64 {
+    if n == 0 { return 0 }
+    if backward {
+        if sel > 0 { return sel - 1 }
+        return if repeated { 0 } else { n - 1 }
+    }
+    if sel + 1 < n { return sel + 1 }
+    if repeated { n - 1 } else { 0 }
+}
+
+/// Up and down go to the closest box in the neighbouring row.
+pub fn neighbor(boxes: Vec<Box>, sel: u64, down: bool) -> u64 {
+    if sel >= boxes.len() { return sel }
+    let c = boxes[sel]
+    let cx = c.x + c.w / 2.0
+    let best = sel
+    let (row, distance) = (0.0f32, 0.0f32)
+    for i in 0..boxes.len() {
+        let o = boxes[i]
+        let dy = if down { o.y - c.y } else { c.y - o.y }
+        if dy <= 0.0 { continue }
+        let d = o.x + o.w / 2.0 - cx
+        let dx = if d < 0.0 { 0.0 - d } else { d }
+        if best == sel || dy < row || (dy == row && dx < distance) {
+            best = i
+            row = dy
+            distance = dx
+        }
+    }
+    best
+}
+
+/// On opening, the previous one is selected; if the front app has no windows, the first is already "the previous one".
+pub fn first_selection(items: Vec<WindowInfo>, front: i32, backward: bool) -> u64 {
+    let n = items.len()
+    if n == 0 { return 0 }
+    if backward { return n - 1 }
+    if n > 1 && items[0].pid == front && items[0].visible { 1 } else { 0 }
+}
+
+/// With the panel open nothing jumps around: windows that are gone leave, and new ones join at the end.
+pub fn refresh(before: Vec<WindowInfo>, now: Vec<WindowInfo>) -> Vec<WindowInfo> {
+    let out: Vec<WindowInfo> = []
+    for a in before { for f in now { if f.id == a.id { out.push(f) } } }
+    for f in now {
+        let existed = false
+        for a in before { if a.id == f.id { existed = true } }
+        if !existed { out.push(f) }
+    }
+    out
+}
+
+/// Moves one to the front of the queue, if it was waiting.
+pub fn prioritize(pending: Vec<u32>, id: u32) -> Vec<u32> {
+    if !pending.contains(id) { return pending.clone() }
+    let out: Vec<u32> = [id]
+    for e in pending { if e != id { out.push(e) } }
+    out
+}
+
+/// Where the selection ends up when the list changes.
+pub fn follow(items: Vec<WindowInfo>, id: u32, sel: u64) -> u64 {
+    for i in 0..items.len() { if items[i].id == id { return i } }
+    if items.is_empty() { 0 } else { std.num.min(sel, items.len() - 1) }
+}
+
+/// Whether a language identifier such as "es", "es-ES" or "es-419" is Spanish.
+pub fn is_spanish(language: str) -> bool { language == "es" || language.starts_with("es-") || language.starts_with("es_") }
