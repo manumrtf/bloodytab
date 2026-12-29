@@ -9,7 +9,13 @@ priv fn app_of(n: Ref) -> i64 needs { Mac } {
 @c_fn("bt_app_activated") pub fn bt_app_activated(_s: u64, _c: u64, n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.Focus, app_of(n), 0) } } }
 @c_fn("bt_app_terminated") pub fn bt_app_terminated(_s: u64, _c: u64, n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.AppQuit, app_of(n), 0) } } }
 @c_fn("bt_space_changed") pub fn bt_space_changed(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.SpaceChanged, 0, 0) } } }
-@c_fn("bt_login_item") pub fn bt_login_item(_s: u64, _c: u64, b: Ref) { provide { std.Unsafe } { provide { Mac } { post(.LoginItem, Mac.state(b), 0) } } }
+/// The checkbox sends its state; the two buttons that ask the first time have a tag: 1 yes, 2 not now.
+@c_fn("bt_login_item") pub fn bt_login_item(_s: u64, _c: u64, b: Ref) {
+    provide { std.Unsafe } { provide { Mac } {
+        let n = Mac.tag(b)
+        post(.LoginItem, if n == 0 { Mac.state(b) } else if n == 1 { 1 } else { 0 }, 0)
+    } }
+}
 /// A settings control. Its tag says which one: the first three are segmented, then two switches and the "Icons only" button.
 @c_fn("bt_setting_changed") pub fn bt_setting_changed(_s: u64, _c: u64, b: Ref) {
     provide { std.Unsafe } { provide { Mac } {
@@ -17,6 +23,7 @@ priv fn app_of(n: Ref) -> i64 needs { Mac } {
         if n == 5 { post(.SettingChanged, 1, 1) } else { post(.SettingChanged, n, if n < 3 { Mac.selected_segment(b) } else { Mac.state(b) }) }
     } }
 }
+@c_fn("bt_open_settings") pub fn bt_open_settings(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.Reopen, 0, 0) } } }
 @c_fn("bt_grant_accessibility") pub fn bt_grant_accessibility(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.GrantAccessibility, 0, 0) } } }
 @c_fn("bt_grant_screen") pub fn bt_grant_screen(_s: u64, _c: u64, _n: Ref) { provide { std.Unsafe } { provide { Mac } { post(.GrantScreen, 0, 0) } } }
 @c_fn("bt_reopen") pub fn bt_reopen(_s: u64, _c: u64, _a: Ref, _v: bool) -> bool {
@@ -30,6 +37,7 @@ pub fn create_observer() -> Ref needs { Mac } {
     let _ = Mac.class_add_method(c, Mac.selector(c"appActivated:"), Mac.activated_callback().raw(), c"v@:@")
     let _ = Mac.class_add_method(c, Mac.selector(c"appTerminated:"), Mac.terminated_callback().raw(), c"v@:@")
     let _ = Mac.class_add_method(c, Mac.selector(c"spaceChanged:"), Mac.space_callback().raw(), c"v@:@")
+    let _ = Mac.class_add_method(c, Mac.selector(c"openSettings:"), Mac.open_settings_callback().raw(), c"v@:@")
     let _ = Mac.class_add_method(c, Mac.selector(c"loginItem:"), Mac.login_callback().raw(), c"v@:@")
     let _ = Mac.class_add_method(c, Mac.selector(c"settingChanged:"), Mac.setting_callback().raw(), c"v@:@")
     let _ = Mac.class_add_method(c, Mac.selector(c"grantAccessibility:"), Mac.accessibility_callback().raw(), c"v@:@")
@@ -64,6 +72,12 @@ pub fn load_settings() -> Settings needs { Mac } {
     for i in 0..KEYS.len() { if Mac.get(m, ns(KEYS[i])) is .Some(x) { a = a.updated(i.to_i64(), Mac.as_i32(x).to_i64()) } }
     a
 }
+
+const LOGIN_KEY: str = "askedLogin"
+
+pub fn was_login_asked() -> bool needs { Mac } { Mac.get(Mac.standard_defaults(Mac.c_defaults()), ns(LOGIN_KEY)).is_some() }
+
+pub fn remember_login_asked() needs { Mac } { Mac.set_object(Mac.standard_defaults(Mac.c_defaults()), Mac.number(Mac.c_number(), 1), ns(LOGIN_KEY)) }
 
 /// Saves just one, with the same numbers its control sends.
 pub fn save_setting(which: i64, value: i64) needs { Mac } {

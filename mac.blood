@@ -35,6 +35,7 @@ pub shareable extern service Mac {
     @c_symbol("bt_grant_accessibility") fn accessibility_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
     @c_symbol("bt_grant_screen") fn screen_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
     @c_symbol("bt_setting_changed") fn setting_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
+    @c_symbol("bt_open_settings") fn open_settings_callback() -> std.ffi.CFn<fn(u64, u64, Ref) -> ()>
     @c_symbol("bt_reopen") fn reopen_callback() -> std.ffi.CFn<fn(u64, u64, Ref, bool) -> bool>
     // Threads and queues. The data that travels is a number or the address of an `Request`.
     fn thread_create(mut h: u64, attributes: u64, f: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> i32 = "pthread_create"
@@ -147,6 +148,7 @@ pub shareable extern service Mac {
     @objc_class("CALayer") fn c_layer() -> Ref
     @objc_class("CATextLayer") fn c_text_layer() -> Ref
     @objc_class("CATransaction") fn c_transaction() -> Ref
+    @objc_class("NSMenu") fn c_menu() -> Ref
     @objc_class("NSLocale") fn c_locale() -> Ref
     @objc_class("SMAppService") fn c_app_service() -> Ref
 
@@ -169,6 +171,9 @@ pub shareable extern service Mac {
     @objc("doubleValue") fn as_f64(n: Ref) -> f64
     @objc("boolValue") fn as_bool(n: Ref) -> bool
 
+    @objc("addItemWithTitle:action:keyEquivalent:") fn add_menu_item(m: Ref, s: Ref, what: u64, key: Ref) -> Ref
+    @objc("setSubmenu:forItem:") fn set_submenu(m: Ref, sub: Ref, item: Ref)
+    @objc("setMainMenu:") fn set_main_menu(a: Ref, m: Ref)
     @objc("preferredLanguages") fn preferred_languages(c: Ref) -> Ref
     @objc("sharedApplication") fn shared_app(c: Ref) -> Ref
     @objc("setActivationPolicy:") fn set_activation_policy(a: Ref, p: i64) -> bool

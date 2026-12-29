@@ -17,7 +17,7 @@ With the panel open and ⌘ held down:
 | Q | Quit its app |
 | Esc | Cancel |
 
-⌥Tab, icons instead of thumbnails, three sizes and which windows to list can be changed in the settings: open the app again to see them.
+⌥Tab, icons instead of thumbnails, three sizes and which windows to list can be changed in the settings: click its icon in the Dock to see them.
 
 ## Permissions
 

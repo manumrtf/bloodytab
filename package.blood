@@ -45,7 +45,7 @@ Package {
             "setHidden:", "setHidesOnDeactivate:", "setLevel:", "setMaskImage:", "setMaterial:",
             "setMinificationFilter:", "setOpacity:", "setOpaque:", "setReleasedWhenClosed:",
             "setResizingMode:", "setState:", "setString:", "setTitle:", "setTruncationMode:",
-            "setWantsLayer:", "sharedApplication", "sharedWorkspace", "SMAppService", "NSLocale", "preferredLanguages", "bt_*", "CGEventSourceSecondsSinceLastEventType", "CGWindowListCreate", "CFArrayGetValueAtIndex", "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventTapIsEnabled", "memcpy",             "state", "status", "subtype", "systemFontOfSize:weight:", "terminate", "terminate:", "title", "type",
+            "setWantsLayer:", "sharedApplication", "sharedWorkspace", "SMAppService", "NSLocale", "NSMenu", "addItemWithTitle:action:keyEquivalent:", "setSubmenu:forItem:", "setMainMenu:", "preferredLanguages", "bt_*", "CGEventSourceSecondsSinceLastEventType", "CGWindowListCreate", "CFArrayGetValueAtIndex", "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventTapIsEnabled", "memcpy",             "state", "status", "subtype", "systemFontOfSize:weight:", "terminate", "terminate:", "title", "type",
             "unhide", "unregisterAndReturnError:", "unsignedLongLongValue", "URLWithString:", "userInfo",
             "UTF8String", "visibleFrame", "windowNumber", "writeToFile:atomically:",
             "CGPathCreateMutable", "CGPathMoveToPoint", "CGPathAddLineToPoint", "CGPathAddQuadCurveToPoint",

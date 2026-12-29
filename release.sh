@@ -17,8 +17,10 @@ if [ $has_profile = 1 ]; then
   ditto -c -k --keepParent $app out/BloodyTab.zip; notarize out/BloodyTab.zip; xcrun stapler staple $app
 else dmg="out/BloodyTab-$v-NOT-NOTARIZED.dmg"; fi
 
-staging=$(mktemp -d); chmod 755 "$staging"; ditto $app "$staging/BloodyTab.app"; ln -s /Applications "$staging/Applications"
-hdiutil create -quiet -ov -volname BloodyTab -srcfolder "$staging" -format UDZO "$dmg"
+# dmgbuild lays out the installer window without opening the Finder. Outside the project: Blood reads everything in it.
+tools="${TMPDIR:-/tmp}/bloodytab-tools"
+[ -x "$tools/bin/dmgbuild" ] || { python3 -m venv "$tools"; "$tools/bin/pip" -q install dmgbuild==2.0.0; }
+rm -f "$dmg"; "$tools/bin/dmgbuild" -s installer/settings.py -D app=$app BloodyTab "$dmg"
 codesign --force --timestamp --sign "$(security find-identity -v -p codesigning | awk '/Developer ID Application/{print $2; exit}')" "$dmg"
 if [ $has_profile = 1 ]; then
   notarize "$dmg"; xcrun stapler staple "$dmg"

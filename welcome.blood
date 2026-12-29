@@ -8,12 +8,23 @@ const WELCOME_HEIGHT: f64 = 548.0
 pub struct Card { body: Ref, button: Ref, granted: Ref }
 
 @derive(Copy)
-pub struct Welcome { pub window: Ref, pub content: Ref, tagline: Ref, ax: Card, screen: Card, login: Ref, permissions: Ref, settings: Ref, controls: [Ref; 5] }
+pub struct Welcome { pub window: Ref, pub content: Ref, tagline: Ref, ax: Card, screen: Card, login: Ref, permissions: Ref, startup: Card, startup_page: Ref, settings: Ref, controls: [Ref; 5] }
 
 /// English, unless the Mac or this app is set to Spanish.
 priv fn tr(en: str, es: str) -> str needs { Mac } {
     let l = Mac.preferred_languages(Mac.c_locale())
     if Mac.count(l) > 0 && is_spanish(text(Mac.at(l, 0))) { es.clone() } else { en.clone() }
+}
+
+/// The menu bar. With no target, each item goes to the front window, the app or its delegate, whichever knows it.
+pub fn build_menu(app: Ref) needs { Mac } {
+    let bar = Mac.autorelease(Mac.new(Mac.c_menu()))
+    let menu = Mac.autorelease(Mac.new(Mac.c_menu()))
+    let _ = Mac.add_menu_item(menu, ns(tr("Settings…", "Ajustes…")), Mac.selector(c"openSettings:"), ns(","))
+    let _ = Mac.add_menu_item(menu, ns(tr("Close Window", "Cerrar ventana")), Mac.selector(c"performClose:"), ns("w"))
+    let _ = Mac.add_menu_item(menu, ns(tr("Quit BloodyTab", "Salir de BloodyTab")), Mac.selector(c"terminate:"), ns("q"))
+    Mac.set_submenu(bar, menu, Mac.add_menu_item(bar, ns("BloodyTab"), 0, ns("")))
+    Mac.set_main_menu(app, bar)
 }
 
 /// Top to bottom, in reading order.
@@ -143,8 +154,8 @@ pub fn Welcome.create(observer: Ref) -> Welcome needs { Mac } {
     Mac.set_wants_layer(d, true)
     Mac.set_background(Mac.layer(d), Mac.autorelease(Mac.cg_color(0.095, 0.066, 0.075, 1.0)))
     blood(d)
-    // Both sheets sit below everything else, so they don't cover its buttons.
-    let (permissions, settings) = (page(d), page(d))
+    // The three sheets sit below everything else, so they don't cover its buttons.
+    let (permissions, startup_page, settings) = (page(d), page(d), page(d))
     let i = Mac.image_view(Mac.c_image_view(), Mac.image_named(Mac.c_image(), ns("NSApplicationIcon")))
     Mac.set_image_scaling(i, 3)
     Mac.set_frame(i, pos(170.0, 84.0, 120.0, 120.0))
@@ -155,6 +166,12 @@ pub fn Welcome.create(observer: Ref) -> Welcome needs { Mac } {
     let screen = card(permissions, 382.0, tr("Screen Recording", "Grabación de pantalla"), observer, c"grantScreen:")
     // Anyone who would rather not grant this permission can carry on without thumbnails.
     Mac.set_frame(screen.button, pos(318.0, 395.0, 104.0, 32.0))
+    // Without this, the app is gone after a restart and it looks broken. It asks once and never decides on its own.
+    let startup = card(startup_page, 326.0, tr("Open at login?", "¿Abrir al iniciar sesión?"), observer, c"loginItem:")
+    Mac.set_title(startup.button, ns(tr("Yes, open it", "Sí, ábrela")))
+    Mac.set_tag(startup.button, 1)
+    Mac.set_frame(startup.button, pos(318.0, 339.0, 104.0, 32.0))
+    Mac.set_tag(button(startup_page, tr("Not now", "Ahora no"), observer, c"loginItem:", false, pos(318.0, 377.0, 104.0, 26.0)), 2)
     let icons_only = button(permissions, tr("Icons only", "Solo iconos"), observer, c"settingChanged:", false, pos(318.0, 433.0, 104.0, 26.0))
     Mac.set_tag(icons_only, 5)
     let k = Mac.autorelease(Mac.new(Mac.c_layer()))
@@ -177,14 +194,19 @@ pub fn Welcome.create(observer: Ref) -> Welcome needs { Mac } {
     Mac.set_key_equivalent(ready, ns("\r"))
     Mac.set_content_view(v, d)
     Mac.center(v)
-    Welcome { window: v, content: d, tagline, ax, screen, login, permissions, settings, controls }
+    Welcome { window: v, content: d, tagline, ax, screen, login, permissions, startup, startup_page, settings, controls }
 }
 
 /// `asked_…`: whether each button has already been pressed.
-pub fn Welcome.render(b: Welcome, ax: bool, screen: bool, asked_ax: bool, asked_screen: bool, a: Settings) needs { Mac } {
+pub fn Welcome.render(b: Welcome, ax: bool, screen: bool, asked_ax: bool, asked_screen: bool, asked_login: bool, a: Settings) needs { Mac } {
     let ready = ax && (screen || !a.thumbnails)
     Mac.set_hidden(b.permissions, ready)
-    Mac.set_hidden(b.settings, !ready)
+    let at_login = Mac.service_status(Mac.main_app_service(Mac.c_app_service())) == 1
+    let asking = ready && !asked_login && !at_login
+    Mac.set_hidden(b.startup_page, !asking)
+    Mac.set_hidden(b.login, asking)
+    Mac.set_hidden(b.settings, !ready || asking)
+    b.startup.render(false, tr("If not, after restarting your Mac you get the usual ⌘Tab back.", "Si no, al reiniciar el Mac volverás a tener el ⌘Tab de siempre."))
     let tagline = if ready { tr("All set: hold ${if a.alt { "⌥" } else { "⌘" }} and press Tab.", "Todo listo: mantén ${if a.alt { "⌥" } else { "⌘" }} y pulsa Tab.") } else if ax || screen { tr("Almost there. One permission to go.", "Ya casi está. Falta un permiso.") } else { tr("It needs two permissions to switch windows.", "Necesita dos permisos para cambiar de ventana.") }
     Mac.set_text(b.tagline, ns(tagline))
     let retry = tr("In the macOS prompt, open Settings and turn it on. No prompt? Press again.", "En el aviso de macOS, abre Ajustes y actívala. ¿No sale el aviso? Pulsa otra vez.")
@@ -195,7 +217,7 @@ pub fn Welcome.render(b: Welcome, ax: bool, screen: bool, asked_ax: bool, asked_
     Mac.select_segment(b.controls[2], a.size.to_i64())
     Mac.set_state(b.controls[3], if a.minimized { 1 } else { 0 })
     Mac.set_state(b.controls[4], if a.other_spaces { 1 } else { 0 })
-    Mac.set_state(b.login, if Mac.service_status(Mac.main_app_service(Mac.c_app_service())) == 1 { 1 } else { 0 })
+    Mac.set_state(b.login, if at_login { 1 } else { 0 })
 }
 
 priv fn Card.render(t: Card, granted: bool, body: str) needs { Mac } {

@@ -16,6 +16,8 @@ pub struct State {
     /// Whether the user has already been taken to each system setting: Accessibility and screen recording.
     pub asked_ax: bool = false
     pub asked_screen: bool = false
+    /// Whether the user has already answered about opening the app at login.
+    pub asked_login: bool = false
     pub tap: Option<Tap> = .None
     pub recent: Vec<u32> = []
     pub items: Vec<WindowInfo> = []
@@ -32,23 +34,26 @@ pub struct State {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.Unsafe } { provide { Mac } {
-        let s = start(std.os.args().contains("--verbose"))
+        let s = start(std.os.args().contains("--verbose"), true)
         s.request_permissions()
         while !s.done { tick(mut s) }
         0
     } }
 }
 
-pub fn start(verbose: bool) -> State needs { Mac } {
+/// In the Dock, its icon opens the settings. The tests stay out of it.
+pub fn start(verbose: bool, in_dock: bool) -> State needs { Mac } {
     let pool = Mac.pool()
     defer Mac.end_pool(pool)
     let app = Mac.shared_app(Mac.c_app())
-    let _ = Mac.set_activation_policy(app, 1)
+    let _ = Mac.set_activation_policy(app, if in_dock { 0 } else { 1 })
+    if in_dock { build_menu(app) }
     let observer = create_observer()
     Mac.set_delegate(app, observer)
     Mac.finish_launching(app)
     let s = State { p: Panel.create(), observer, verbose }
     s.prefs = load_settings()
+    s.asked_login = was_login_asked()
     s.m.apply_settings(s.prefs)
     s
 }
@@ -75,7 +80,7 @@ priv fn State.open_welcome(mut s: State) needs { Mac } {
     s.after(1000.0, .Permission)
 }
 
-priv fn State.sync_welcome(s: State) needs { Mac } { if s.window is .Some(v) { v.render(Mac.ax_trusted(), Mac.can_record_screen(), s.asked_ax, s.asked_screen, s.prefs) } }
+priv fn State.sync_welcome(s: State) needs { Mac } { if s.window is .Some(v) { v.render(Mac.ax_trusted(), Mac.can_record_screen(), s.asked_ax, s.asked_screen, s.asked_login, s.prefs) } }
 
 /// The app isn't listed in Settings until macOS's own prompt is answered. So the first time only the prompt appears, and
 /// it already leads to Settings: opening them at the same time would cover it. A second press means going to the list.
@@ -256,6 +261,8 @@ pub fn State.on_message(mut s: State, a: Message) needs { Mac, std.sys.Stdio } {
         .Reopen => s.open_welcome()
         .LoginItem => {
             set_login_item(a.a == 1)
+            remember_login_asked()
+            s.asked_login = true
             s.sync_welcome()
         }
         .SettingChanged => {

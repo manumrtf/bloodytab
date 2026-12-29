@@ -22,7 +22,6 @@ cat > "$app/Contents/Info.plist" <<P
   <key>CFBundleVersion</key><string>$version</string>
   <key>NSHumanReadableCopyright</key><string>© 2026 Webgres</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
-  <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
